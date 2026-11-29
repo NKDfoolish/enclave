@@ -1,6 +1,8 @@
 // Package infra holds the gateway's storage: workspace AI policies and usage records in
 // Postgres, and the per-workspace rate limit in Redis. Provider adapters live in the
 // openai and anthropic subpackages.
+//
+// The SQL lives in queries.sql; sqlc generates the typed Go calls in the db package.
 package infra
 
 import (
@@ -13,28 +15,21 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"enclave/gateway/internal/llm/domain"
+	"enclave/gateway/internal/llm/infra/db"
 )
 
 // Policies reads workspace_ai_settings, which the Core API owns and writes. The gateway only
 // reads it, on every call, so an admin's change applies to the very next model call.
 type Policies struct {
-	pool *pgxpool.Pool
+	queries *db.Queries
 }
 
 func NewPolicies(pool *pgxpool.Pool) *Policies {
-	return &Policies{pool: pool}
+	return &Policies{queries: db.New(pool)}
 }
 
 func (p *Policies) Policy(ctx context.Context, workspaceID uuid.UUID) (domain.Policy, error) {
-	// LEFT JOIN: a workspace without settings exists but allows no external provider; a
-	// missing workspace returns no row at all.
-	var external []string
-	err := p.pool.QueryRow(ctx, `
-		SELECT coalesce(s.external_providers, '{}')
-		FROM workspaces w
-		LEFT JOIN workspace_ai_settings s ON s.workspace_id = w.id
-		WHERE w.id = $1`, workspaceID,
-	).Scan(&external)
+	external, err := p.queries.Policy(ctx, workspaceID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Policy{}, domain.ErrWorkspaceNotFound
 	}
@@ -46,17 +41,17 @@ func (p *Policies) Policy(ctx context.Context, workspaceID uuid.UUID) (domain.Po
 
 // UsageRecorder writes llm_usage rows.
 type UsageRecorder struct {
-	pool *pgxpool.Pool
+	queries *db.Queries
 }
 
 func NewUsageRecorder(pool *pgxpool.Pool) *UsageRecorder {
-	return &UsageRecorder{pool: pool}
+	return &UsageRecorder{queries: db.New(pool)}
 }
 
 func (u *UsageRecorder) Record(ctx context.Context, record domain.UsageRecord) error {
-	var firstTokenMS *int64
+	var firstTokenMS *int
 	if record.FirstToken != nil {
-		ms := record.FirstToken.Milliseconds()
+		ms := int(record.FirstToken.Milliseconds())
 		firstTokenMS = &ms
 	}
 	var errorCode *string
@@ -64,17 +59,24 @@ func (u *UsageRecorder) Record(ctx context.Context, record domain.UsageRecord) e
 		errorCode = &record.ErrorCode
 	}
 
-	_, err := u.pool.Exec(ctx, `
-		INSERT INTO llm_usage (
-			workspace_id, caller, request_id, kind, model_alias, provider, provider_model,
-			attempt, status, error_code, input_tokens, output_tokens, tokens_estimated,
-			cost_microusd, latency_ms, first_token_ms)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
-		record.Call.WorkspaceID, record.Call.Caller, record.Call.RequestID, record.Kind,
-		record.Alias, record.Route.Provider.Name, record.Route.Model,
-		record.Attempt, record.Status, errorCode, record.Usage.InputTokens, record.Usage.OutputTokens,
-		record.Estimated, record.CostMicroUSD, record.Latency.Milliseconds(), firstTokenMS,
-	)
+	err := u.queries.RecordUsage(ctx, db.RecordUsageParams{
+		WorkspaceID:     record.Call.WorkspaceID,
+		Caller:          record.Call.Caller,
+		RequestID:       record.Call.RequestID,
+		Kind:            string(record.Kind),
+		ModelAlias:      record.Alias,
+		Provider:        record.Route.Provider.Name,
+		ProviderModel:   record.Route.Model,
+		Attempt:         record.Attempt,
+		Status:          string(record.Status),
+		ErrorCode:       errorCode,
+		InputTokens:     record.Usage.InputTokens,
+		OutputTokens:    record.Usage.OutputTokens,
+		TokensEstimated: record.Estimated,
+		CostMicrousd:    record.CostMicroUSD,
+		LatencyMs:       int(record.Latency.Milliseconds()),
+		FirstTokenMs:    firstTokenMS,
+	})
 	if err != nil {
 		return fmt.Errorf("insert usage record: %w", err)
 	}

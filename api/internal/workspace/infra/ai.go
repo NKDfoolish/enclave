@@ -10,25 +10,20 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"enclave/api/internal/workspace/domain"
+	"enclave/api/internal/workspace/infra/db"
 )
 
 // AISettings returns the workspace's AI policy. A workspace without a row uses the default:
 // no external providers.
 func (r *Repository) AISettings(ctx context.Context, workspaceID uuid.UUID) (domain.AISettings, error) {
-	var (
-		providers []string
-		updatedAt time.Time
-	)
-	err := r.pool.QueryRow(ctx,
-		`SELECT external_providers, updated_at FROM workspace_ai_settings WHERE workspace_id = $1`, workspaceID,
-	).Scan(&providers, &updatedAt)
+	row, err := r.queries.AISettings(ctx, workspaceID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.AISettings{ExternalProviders: []domain.ExternalProvider{}}, nil
 	}
 	if err != nil {
 		return domain.AISettings{}, fmt.Errorf("select ai settings: %w", err)
 	}
-	return newAISettings(providers, updatedAt), nil
+	return newAISettings(row.ExternalProviders, row.UpdatedAt), nil
 }
 
 // SaveAISettings creates or replaces the workspace's AI policy.
@@ -38,24 +33,15 @@ func (r *Repository) SaveAISettings(ctx context.Context, workspaceID uuid.UUID, 
 		names[i] = string(provider)
 	}
 
-	var (
-		saved     []string
-		updatedAt time.Time
-	)
-	err := r.pool.QueryRow(ctx, `
-		INSERT INTO workspace_ai_settings (workspace_id, external_providers, updated_by)
-		VALUES ($1, $2, $3)
-		ON CONFLICT (workspace_id) DO UPDATE
-		SET external_providers = EXCLUDED.external_providers,
-		    updated_by = EXCLUDED.updated_by,
-		    updated_at = now()
-		RETURNING external_providers, updated_at`,
-		workspaceID, names, updatedBy,
-	).Scan(&saved, &updatedAt)
+	saved, err := r.queries.SaveAISettings(ctx, db.SaveAISettingsParams{
+		WorkspaceID:       workspaceID,
+		ExternalProviders: names,
+		UpdatedBy:         &updatedBy,
+	})
 	if err != nil {
 		return domain.AISettings{}, fmt.Errorf("upsert ai settings: %w", err)
 	}
-	return newAISettings(saved, updatedAt), nil
+	return newAISettings(saved.ExternalProviders, saved.UpdatedAt), nil
 }
 
 func newAISettings(names []string, updatedAt time.Time) domain.AISettings {

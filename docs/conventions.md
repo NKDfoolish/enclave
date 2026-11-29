@@ -73,7 +73,9 @@ backend is written in it.
 
 ### Data access
 
-- Hand-written SQL with pgx. No ORM, no query builders.
+- SQL written by hand in each context's `infra/queries.sql`; sqlc generates the typed pgx calls
+  in `infra/db` (ADR 0006). No ORM, no query builders. Run `make sqlc` after changing a query
+  or a migration.
 - Every query in a tenant-owned table filters by `workspace_id`.
 - Transactions are explicit and short; commit or roll back in the same function.
 - Schema changes only through goose migrations; never edit a migration that has been pushed.

@@ -26,6 +26,8 @@ api/                      Core API service
     │   ├── domain/       entities, value objects, business rules, domain errors
     │   ├── app/          use cases + the Repository interface they consume
     │   ├── infra/        Postgres etc.; implements app's Repository
+    │   │   ├── queries.sql   the context's SQL (ADR 0006)
+    │   │   └── db/           Go generated from it by sqlc
     │   └── transport/    HTTP handlers; read request -> call app -> write response
     └── config/ authn/ diagnostics/ ragclient/    plumbing only the Core API uses
 gateway/                  LLM Gateway service (Part 3), same shape: cmd/gateway, internal/llm/...

@@ -1,6 +1,9 @@
 // Package infra stores conversations in Postgres and asks the RAG service for answers. Every
 // conversation query filters by workspace and owner, so one member's conversations can never
 // be read through another's request.
+//
+// The SQL lives in queries.sql; sqlc generates the typed Go calls in the db package. This file
+// maps between those generated rows and the domain types.
 package infra
 
 import (
@@ -14,70 +17,70 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"enclave/api/internal/chat/domain"
+	"enclave/api/internal/chat/infra/db"
 )
 
 type Repository struct {
-	pool *pgxpool.Pool
+	pool    *pgxpool.Pool // to begin transactions
+	queries *db.Queries
 }
 
 func NewRepository(pool *pgxpool.Pool) *Repository {
-	return &Repository{pool: pool}
+	return &Repository{pool: pool, queries: db.New(pool)}
 }
 
-const conversationColumns = `id, workspace_id, user_id, title, created_at, updated_at`
-
-func scanConversation(row pgx.CollectableRow) (domain.Conversation, error) {
-	var c domain.Conversation
-	err := row.Scan(&c.ID, &c.WorkspaceID, &c.UserID, &c.Title, &c.CreatedAt, &c.UpdatedAt)
-	return c, err
+func toConversation(row db.Conversation) domain.Conversation {
+	return domain.Conversation{
+		ID:          row.ID,
+		WorkspaceID: row.WorkspaceID,
+		UserID:      row.UserID,
+		Title:       row.Title,
+		CreatedAt:   row.CreatedAt,
+		UpdatedAt:   row.UpdatedAt,
+	}
 }
 
 func (r *Repository) CreateConversation(ctx context.Context, workspaceID, userID uuid.UUID) (domain.Conversation, error) {
-	rows, err := r.pool.Query(ctx,
-		`INSERT INTO conversations (workspace_id, user_id) VALUES ($1, $2) RETURNING `+conversationColumns,
-		workspaceID, userID)
+	row, err := r.queries.CreateConversation(ctx, db.CreateConversationParams{WorkspaceID: workspaceID, UserID: userID})
 	if err != nil {
 		return domain.Conversation{}, fmt.Errorf("insert conversation: %w", err)
 	}
-	return pgx.CollectExactlyOneRow(rows, scanConversation)
+	return toConversation(row), nil
 }
 
 func (r *Repository) Conversations(ctx context.Context, workspaceID, userID uuid.UUID) ([]domain.Conversation, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT `+conversationColumns+` FROM conversations
-		WHERE workspace_id = $1 AND user_id = $2
-		ORDER BY updated_at DESC, id
-		LIMIT 100`,
-		workspaceID, userID)
+	rows, err := r.queries.Conversations(ctx, db.ConversationsParams{WorkspaceID: workspaceID, UserID: userID})
 	if err != nil {
 		return nil, fmt.Errorf("select conversations: %w", err)
 	}
-	return pgx.CollectRows(rows, scanConversation)
+	conversations := make([]domain.Conversation, len(rows))
+	for i, row := range rows {
+		conversations[i] = toConversation(row)
+	}
+	return conversations, nil
 }
 
 func (r *Repository) Conversation(ctx context.Context, workspaceID, userID, conversationID uuid.UUID) (domain.Conversation, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT `+conversationColumns+` FROM conversations
-		WHERE workspace_id = $1 AND user_id = $2 AND id = $3`,
-		workspaceID, userID, conversationID)
-	if err != nil {
-		return domain.Conversation{}, fmt.Errorf("select conversation: %w", err)
-	}
-	conversation, err := pgx.CollectExactlyOneRow(rows, scanConversation)
+	row, err := r.queries.Conversation(ctx, db.ConversationParams{
+		WorkspaceID: workspaceID, UserID: userID, ID: conversationID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Conversation{}, domain.ErrNotFound
 	}
-	return conversation, err
+	if err != nil {
+		return domain.Conversation{}, fmt.Errorf("select conversation: %w", err)
+	}
+	return toConversation(row), nil
 }
 
 func (r *Repository) DeleteConversation(ctx context.Context, workspaceID, userID, conversationID uuid.UUID) error {
-	tag, err := r.pool.Exec(ctx,
-		`DELETE FROM conversations WHERE workspace_id = $1 AND user_id = $2 AND id = $3`,
-		workspaceID, userID, conversationID)
+	deleted, err := r.queries.DeleteConversation(ctx, db.DeleteConversationParams{
+		WorkspaceID: workspaceID, UserID: userID, ID: conversationID,
+	})
 	if err != nil {
 		return fmt.Errorf("delete conversation: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if deleted == 0 {
 		return domain.ErrNotFound
 	}
 	return nil
@@ -94,27 +97,32 @@ type citationJSON struct {
 }
 
 func (r *Repository) Messages(ctx context.Context, conversationID uuid.UUID) ([]domain.Message, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT id, role, content, citations, grounded, created_at, source_document_ids
-		FROM conversation_messages WHERE conversation_id = $1 ORDER BY id`,
-		conversationID)
+	rows, err := r.queries.Messages(ctx, conversationID)
 	if err != nil {
 		return nil, fmt.Errorf("select messages: %w", err)
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.Message, error) {
-		var (
-			message   domain.Message
-			citations []citationJSON
-		)
-		if err := row.Scan(&message.ID, &message.Role, &message.Content, &citations, &message.Grounded, &message.CreatedAt, &message.SourceDocumentIDs); err != nil {
-			return domain.Message{}, err
+	messages := make([]domain.Message, len(rows))
+	for i, row := range rows {
+		var citations []citationJSON
+		if err := json.Unmarshal(row.Citations, &citations); err != nil {
+			return nil, fmt.Errorf("decode citations of message %d: %w", row.ID, err)
 		}
+		message := domain.Message{
+			ID:                row.ID,
+			Role:              domain.MessageRole(row.Role),
+			Content:           row.Content,
+			SourceDocumentIDs: row.SourceDocumentIds,
+			Grounded:          row.Grounded,
+			CreatedAt:         row.CreatedAt,
+		}
+		// NULL sources: an answer saved before sources were recorded, so it cannot be checked.
 		message.Hidden = message.Role == domain.RoleAssistant && message.SourceDocumentIDs == nil
 		for _, c := range citations {
 			message.Citations = append(message.Citations, domain.Citation(c))
 		}
-		return message, nil
-	})
+		messages[i] = message
+	}
+	return messages, nil
 }
 
 func (r *Repository) AddMessage(ctx context.Context, conversationID uuid.UUID, message domain.Message, title string) (domain.Message, error) {
@@ -128,21 +136,21 @@ func (r *Repository) AddMessage(ctx context.Context, conversationID uuid.UUID, m
 	}
 
 	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `
-			INSERT INTO conversation_messages (conversation_id, role, content, citations, grounded, source_document_ids)
-			VALUES ($1, $2, $3, $4, $5, $6)
-			RETURNING id, created_at`,
-			conversationID, message.Role, message.Content, encoded, message.Grounded, message.SourceDocumentIDs,
-		).Scan(&message.ID, &message.CreatedAt)
+		q := r.queries.WithTx(tx)
+		added, err := q.AddMessage(ctx, db.AddMessageParams{
+			ConversationID:    conversationID,
+			Role:              string(message.Role),
+			Content:           message.Content,
+			Citations:         encoded,
+			Grounded:          message.Grounded,
+			SourceDocumentIds: message.SourceDocumentIDs,
+		})
 		if err != nil {
 			return fmt.Errorf("insert message: %w", err)
 		}
-		_, err = tx.Exec(ctx, `
-			UPDATE conversations
-			SET updated_at = now(), title = CASE WHEN title = '' THEN $2 ELSE title END
-			WHERE id = $1`,
-			conversationID, title)
-		if err != nil {
+		message.ID, message.CreatedAt = added.ID, added.CreatedAt
+
+		if err := q.TouchConversation(ctx, db.TouchConversationParams{ID: conversationID, Title: title}); err != nil {
 			return fmt.Errorf("touch conversation: %w", err)
 		}
 		return nil
