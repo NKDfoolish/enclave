@@ -25,3 +25,6 @@ __pycache__/
 
 # RAG evaluation output (make rag-eval)
 rag/eval/results/
+
+# Claude Code: personal overrides (the shared config is .claude/settings.json)
+.claude/settings.local.json
