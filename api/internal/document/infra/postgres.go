@@ -1,6 +1,12 @@
 // Package infra stores document metadata in Postgres. Every query on a workspace's documents
 // filters by workspace_id. Status changes are conditional updates, so a stale or repeated
-// request cannot move a document backwards.
+// request cannot move a document backwards. Reads return each document together with its
+// search index state from document_index (written by the RAG service); LEFT JOIN, because a
+// document not indexed yet has no index row.
+//
+// The SQL lives in queries.sql; sqlc generates the typed Go calls in the db package. This file
+// groups those calls into transactions with their outbox jobs, maps rows to domain types and
+// translates "no row" into domain errors.
 package infra
 
 import (
@@ -15,40 +21,42 @@ import (
 
 	"enclave/api/internal/document/app"
 	"enclave/api/internal/document/domain"
+	"enclave/api/internal/document/infra/db"
 	"enclave/internal/platform/outbox"
 )
 
 type Repository struct {
-	pool *pgxpool.Pool
+	pool    *pgxpool.Pool // to begin transactions
+	queries *db.Queries
 }
 
 func NewRepository(pool *pgxpool.Pool) *Repository {
-	return &Repository{pool: pool}
+	return &Repository{pool: pool, queries: db.New(pool)}
 }
 
-// documentColumns ends with the search index state, read from document_index (written by the
-// RAG service). Subqueries rather than a join, so the same list works in SELECT ... FROM
-// documents and in INSERT/UPDATE ... RETURNING.
-const documentColumns = `id, workspace_id, title, filename, content_type, size_bytes, sha256,
-	storage_key, visibility, status, failure_reason, uploaded_by, created_at, updated_at,
-	(SELECT i.status FROM document_index i WHERE i.document_id = documents.id),
-	(SELECT i.error FROM document_index i WHERE i.document_id = documents.id)`
-
-func scanDocument(row pgx.CollectableRow) (domain.Document, error) {
-	var (
-		doc           domain.Document
-		failureReason *string
-		uploadedBy    uuid.NullUUID // NULL when the uploader's account was deleted
-		indexStatus   *string
-		indexError    *string
-	)
-	err := row.Scan(&doc.ID, &doc.WorkspaceID, &doc.Title, &doc.Filename, &doc.ContentType,
-		&doc.SizeBytes, &doc.SHA256, &doc.StorageKey, &doc.Visibility, &doc.Status,
-		&failureReason, &uploadedBy, &doc.CreatedAt, &doc.UpdatedAt, &indexStatus, &indexError)
-	if failureReason != nil {
-		doc.FailureReason = *failureReason
+// toDocument maps a documents row and its search index state (nil when the RAG service has
+// not recorded one yet) to the domain type.
+func toDocument(row db.Document, indexStatus, indexError *string) domain.Document {
+	doc := domain.Document{
+		ID:          row.ID,
+		WorkspaceID: row.WorkspaceID,
+		Title:       row.Title,
+		Filename:    row.Filename,
+		ContentType: domain.ContentType(row.ContentType),
+		SizeBytes:   row.SizeBytes,
+		SHA256:      row.Sha256,
+		StorageKey:  row.StorageKey,
+		Visibility:  domain.Visibility(row.Visibility),
+		Status:      domain.Status(row.Status),
+		CreatedAt:   row.CreatedAt,
+		UpdatedAt:   row.UpdatedAt,
 	}
-	doc.UploadedBy = uploadedBy.UUID
+	if row.FailureReason != nil {
+		doc.FailureReason = *row.FailureReason
+	}
+	if row.UploadedBy != nil { // NULL when the uploader's account was deleted
+		doc.UploadedBy = *row.UploadedBy
+	}
 	recorded := ""
 	if indexStatus != nil {
 		recorded = *indexStatus
@@ -57,73 +65,71 @@ func scanDocument(row pgx.CollectableRow) (domain.Document, error) {
 	if indexError != nil {
 		doc.IndexError = *indexError
 	}
-	return doc, err
+	return doc
 }
 
-func (r *Repository) queryOne(ctx context.Context, query string, args ...any) (domain.Document, error) {
-	rows, err := r.pool.Query(ctx, query, args...)
+func (r *Repository) Create(ctx context.Context, doc domain.Document) (domain.Document, error) {
+	row, err := r.queries.CreateDocument(ctx, db.CreateDocumentParams{
+		ID:          doc.ID,
+		WorkspaceID: doc.WorkspaceID,
+		Title:       doc.Title,
+		Filename:    doc.Filename,
+		ContentType: string(doc.ContentType),
+		SizeBytes:   doc.SizeBytes,
+		StorageKey:  doc.StorageKey,
+		Visibility:  string(doc.Visibility),
+		Status:      string(doc.Status),
+		UploadedBy:  &doc.UploadedBy,
+	})
 	if err != nil {
-		return domain.Document{}, fmt.Errorf("query document: %w", err)
+		return domain.Document{}, fmt.Errorf("insert document: %w", err)
 	}
-	doc, err := pgx.CollectExactlyOneRow(rows, scanDocument)
+	return toDocument(row, nil, nil), nil // a new document has no index state
+}
+
+func (r *Repository) Get(ctx context.Context, workspaceID, documentID uuid.UUID) (domain.Document, error) {
+	return getDocument(ctx, r.queries, workspaceID, documentID)
+}
+
+func getDocument(ctx context.Context, q *db.Queries, workspaceID, documentID uuid.UUID) (domain.Document, error) {
+	row, err := q.Document(ctx, db.DocumentParams{WorkspaceID: workspaceID, ID: documentID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Document{}, domain.ErrNotFound
 	}
 	if err != nil {
-		return domain.Document{}, fmt.Errorf("scan document: %w", err)
+		return domain.Document{}, fmt.Errorf("select document: %w", err)
 	}
-	return doc, nil
+	return toDocument(row.Document, row.IndexStatus, row.IndexError), nil
 }
 
-func (r *Repository) Create(ctx context.Context, doc domain.Document) (domain.Document, error) {
-	return r.queryOne(ctx, `
-		INSERT INTO documents (id, workspace_id, title, filename, content_type, size_bytes,
-		                       storage_key, visibility, status, uploaded_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		RETURNING `+documentColumns,
-		doc.ID, doc.WorkspaceID, doc.Title, doc.Filename, doc.ContentType, doc.SizeBytes,
-		doc.StorageKey, doc.Visibility, doc.Status, doc.UploadedBy,
-	)
-}
-
-func (r *Repository) Get(ctx context.Context, workspaceID, documentID uuid.UUID) (domain.Document, error) {
-	return r.queryOne(ctx,
-		`SELECT `+documentColumns+` FROM documents WHERE workspace_id = $1 AND id = $2`,
-		workspaceID, documentID)
-}
-
-// GetByID is for background jobs, which act on a document they were given, not on behalf
-// of a user in a workspace.
 func (r *Repository) GetByID(ctx context.Context, documentID uuid.UUID) (domain.Document, error) {
-	return r.queryOne(ctx, `SELECT `+documentColumns+` FROM documents WHERE id = $1`, documentID)
+	row, err := r.queries.DocumentByID(ctx, documentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Document{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return domain.Document{}, fmt.Errorf("select document: %w", err)
+	}
+	return toDocument(row.Document, row.IndexStatus, row.IndexError), nil
 }
 
-// List returns one page in (created_at DESC, id DESC) order. The row comparison
-// (created_at, id) < (cursor) continues exactly after the previous page and uses the
-// documents_workspace_page_idx index.
 func (r *Repository) List(ctx context.Context, q app.ListQuery) ([]domain.Document, error) {
-	var afterTime *time.Time
-	afterID := uuid.Nil
+	params := db.ListDocumentsParams{
+		WorkspaceID:     q.WorkspaceID,
+		SharedReadyOnly: q.SharedReadyOnly,
+		PageSize:        q.Limit,
+	}
 	if q.After != nil {
-		afterTime, afterID = &q.After.CreatedAt, q.After.ID
+		params.AfterCreatedAt, params.AfterID = &q.After.CreatedAt, q.After.ID
 	}
 
-	rows, err := r.pool.Query(ctx, `
-		SELECT `+documentColumns+`
-		FROM documents
-		WHERE workspace_id = $1
-		  AND (NOT $2 OR (visibility = 'client_common' AND status = 'ready'))
-		  AND ($3::timestamptz IS NULL OR (created_at, id) < ($3, $4))
-		ORDER BY created_at DESC, id DESC
-		LIMIT $5`,
-		q.WorkspaceID, q.SharedReadyOnly, afterTime, afterID, q.Limit,
-	)
+	rows, err := r.queries.ListDocuments(ctx, params)
 	if err != nil {
 		return nil, fmt.Errorf("select documents: %w", err)
 	}
-	docs, err := pgx.CollectRows(rows, scanDocument)
-	if err != nil {
-		return nil, fmt.Errorf("scan documents: %w", err)
+	docs := make([]domain.Document, len(rows))
+	for i, row := range rows {
+		docs[i] = toDocument(row.Document, row.IndexStatus, row.IndexError)
 	}
 	return docs, nil
 }
@@ -133,22 +139,18 @@ func (r *Repository) List(ctx context.Context, q app.ListQuery) ([]domain.Docume
 func (r *Repository) UpdateDetails(ctx context.Context, workspaceID, documentID uuid.UUID, title string, visibility domain.Visibility, syncIndex outbox.Job) (domain.Document, error) {
 	var updated domain.Document
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
-			UPDATE documents
-			SET title = $3, visibility = $4, updated_at = now()
-			WHERE workspace_id = $1 AND id = $2
-			RETURNING `+documentColumns,
-			workspaceID, documentID, title, visibility,
-		)
+		q := r.queries.WithTx(tx)
+		changed, err := q.UpdateDocumentDetails(ctx, db.UpdateDocumentDetailsParams{
+			WorkspaceID: workspaceID, ID: documentID, Title: title, Visibility: string(visibility),
+		})
 		if err != nil {
 			return fmt.Errorf("update document: %w", err)
 		}
-		updated, err = pgx.CollectExactlyOneRow(rows, scanDocument)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if changed == 0 {
 			return domain.ErrNotFound
 		}
-		if err != nil {
-			return fmt.Errorf("scan document: %w", err)
+		if updated, err = getDocument(ctx, q, workspaceID, documentID); err != nil {
+			return err
 		}
 		return outbox.Enqueue(ctx, tx, syncIndex)
 	})
@@ -158,14 +160,13 @@ func (r *Repository) UpdateDetails(ctx context.Context, workspaceID, documentID 
 // MarkProcessing moves an upload to "processing" and queues its content check together.
 func (r *Repository) MarkProcessing(ctx context.Context, workspaceID, documentID uuid.UUID, validate outbox.Job) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
-			UPDATE documents SET status = 'processing', updated_at = now()
-			WHERE workspace_id = $1 AND id = $2 AND status = 'uploading'`,
-			workspaceID, documentID)
+		changed, err := r.queries.WithTx(tx).MarkProcessing(ctx, db.MarkProcessingParams{
+			WorkspaceID: workspaceID, ID: documentID,
+		})
 		if err != nil {
 			return fmt.Errorf("update status: %w", err)
 		}
-		if tag.RowsAffected() == 0 {
+		if changed == 0 {
 			return domain.ErrWrongStatus // completed twice, or deleted meanwhile
 		}
 		return outbox.Enqueue(ctx, tx, validate)
@@ -175,14 +176,11 @@ func (r *Repository) MarkProcessing(ctx context.Context, workspaceID, documentID
 // MarkReady records a checked file and queues indexing it for search, in one transaction.
 func (r *Repository) MarkReady(ctx context.Context, documentID uuid.UUID, sha256 []byte, syncIndex outbox.Job) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
-			UPDATE documents SET status = 'ready', sha256 = $2, updated_at = now()
-			WHERE id = $1 AND status = 'processing'`,
-			documentID, sha256)
+		changed, err := r.queries.WithTx(tx).MarkReady(ctx, db.MarkReadyParams{ID: documentID, Sha256: sha256})
 		if err != nil {
 			return fmt.Errorf("update status: %w", err)
 		}
-		if tag.RowsAffected() == 0 {
+		if changed == 0 {
 			return nil // already decided by an earlier run
 		}
 		return outbox.Enqueue(ctx, tx, syncIndex)
@@ -192,14 +190,11 @@ func (r *Repository) MarkReady(ctx context.Context, documentID uuid.UUID, sha256
 // MarkFailed records why a file was rejected and queues deleting it, in one transaction.
 func (r *Repository) MarkFailed(ctx context.Context, documentID uuid.UUID, reason string, cleanup outbox.Job) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
-			UPDATE documents SET status = 'failed', failure_reason = $2, updated_at = now()
-			WHERE id = $1 AND status = 'processing'`,
-			documentID, reason)
+		changed, err := r.queries.WithTx(tx).MarkFailed(ctx, db.MarkFailedParams{ID: documentID, FailureReason: &reason})
 		if err != nil {
 			return fmt.Errorf("update status: %w", err)
 		}
-		if tag.RowsAffected() == 0 {
+		if changed == 0 {
 			return nil // already decided by an earlier run
 		}
 		return outbox.Enqueue(ctx, tx, cleanup)
@@ -211,11 +206,13 @@ func (r *Repository) MarkFailed(ctx context.Context, documentID uuid.UUID, reaso
 // deleted document whose file or passages are forgotten.
 func (r *Repository) Delete(ctx context.Context, workspaceID, documentID uuid.UUID, deleteFile, syncIndex outbox.Job) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `DELETE FROM documents WHERE workspace_id = $1 AND id = $2`, workspaceID, documentID)
+		deleted, err := r.queries.WithTx(tx).DeleteDocument(ctx, db.DeleteDocumentParams{
+			WorkspaceID: workspaceID, ID: documentID,
+		})
 		if err != nil {
 			return fmt.Errorf("delete document: %w", err)
 		}
-		if tag.RowsAffected() == 0 {
+		if deleted == 0 {
 			return domain.ErrNotFound
 		}
 		if err := outbox.Enqueue(ctx, tx, deleteFile); err != nil {
@@ -227,46 +224,39 @@ func (r *Repository) Delete(ctx context.Context, workspaceID, documentID uuid.UU
 
 // InWorkspace returns the documents among ids that exist in the workspace, in any order.
 func (r *Repository) InWorkspace(ctx context.Context, workspaceID uuid.UUID, ids []uuid.UUID) ([]domain.Document, error) {
-	rows, err := r.pool.Query(ctx,
-		`SELECT `+documentColumns+` FROM documents WHERE workspace_id = $1 AND id = ANY($2)`,
-		workspaceID, ids)
+	rows, err := r.queries.DocumentsInWorkspace(ctx, db.DocumentsInWorkspaceParams{WorkspaceID: workspaceID, Ids: ids})
 	if err != nil {
 		return nil, fmt.Errorf("select documents: %w", err)
 	}
-	docs, err := pgx.CollectRows(rows, scanDocument)
-	if err != nil {
-		return nil, fmt.Errorf("scan documents: %w", err)
+	docs := make([]domain.Document, len(rows))
+	for i, row := range rows {
+		docs[i] = toDocument(row.Document, row.IndexStatus, row.IndexError)
 	}
 	return docs, nil
 }
 
 func (r *Repository) AbandonedUploads(ctx context.Context, createdBefore time.Time, limit int) ([]domain.Document, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT `+documentColumns+`
-		FROM documents
-		WHERE status = 'uploading' AND created_at < $1
-		ORDER BY created_at
-		LIMIT $2`,
-		createdBefore, limit)
+	rows, err := r.queries.AbandonedUploads(ctx, db.AbandonedUploadsParams{
+		CreatedAt: createdBefore,
+		MaxRows:   limit,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("select abandoned uploads: %w", err)
 	}
-	docs, err := pgx.CollectRows(rows, scanDocument)
-	if err != nil {
-		return nil, fmt.Errorf("scan abandoned uploads: %w", err)
+	docs := make([]domain.Document, len(rows))
+	for i, row := range rows {
+		docs[i] = toDocument(row, nil, nil) // an upload is never indexed
 	}
 	return docs, nil
 }
 
-// DeleteAbandonedUpload only deletes a document that is still "uploading", so an upload that
-// completes during the sweep is left alone.
 func (r *Repository) DeleteAbandonedUpload(ctx context.Context, documentID uuid.UUID, cleanup outbox.Job) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `DELETE FROM documents WHERE id = $1 AND status = 'uploading'`, documentID)
+		deleted, err := r.queries.WithTx(tx).DeleteAbandonedUpload(ctx, documentID)
 		if err != nil {
 			return fmt.Errorf("delete abandoned upload: %w", err)
 		}
-		if tag.RowsAffected() == 0 {
+		if deleted == 0 {
 			return domain.ErrNotFound
 		}
 		return outbox.Enqueue(ctx, tx, cleanup)

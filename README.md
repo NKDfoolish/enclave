@@ -15,6 +15,7 @@ The full plan is in [ENCLAVE_PLAN_EN.md](ENCLAVE_PLAN_EN.md). Notes from each pa
 | `rag/` | RAG service (Python): gRPC server that answers with citations, ingestion worker that indexes documents into Qdrant, evaluation in `rag/eval/`. [ADR 0005](docs/adr/0005-rag-and-qa.md) | Part 4 |
 | `proto/` | Protobuf contracts between services | `rag.v1` |
 | `gen/go/`, `rag/gen/` | Generated code (`make proto`, committed) | |
+| `*/infra/db/` | Typed queries generated from `infra/queries.sql` (`make sqlc`, committed). [ADR 0006](docs/adr/0006-sqlc-for-data-access.md) | |
 | `web/` | Browser UI (plain HTML/JS, embedded in the API binary) | Part 4 |
 | `mcp/`, `agent/`, `inference/`, `infra/` | Later parts | Not started |
 
@@ -118,4 +119,4 @@ Errors look like `{"error": {"code": "...", "message": "...", "request_id": "...
 | `POST` | `/v1/workspaces/{id}/conversations/{conversationID}/messages` | owner: ask; the answer streams as Server-Sent Events (`sources`, `delta`, `done`) |
 
 Non-members get `404` for anything inside a workspace, so workspace IDs cannot be probed.
-Authentication design: [ADR 0002](docs/adr/0002-jwt-authentication.md). Document storage: [ADR 0003](docs/adr/0003-document-storage.md). LLM Gateway: [ADR 0004](docs/adr/0004-llm-gateway.md). RAG and Q&A: [ADR 0005](docs/adr/0005-rag-and-qa.md).
+Authentication design: [ADR 0002](docs/adr/0002-jwt-authentication.md). Document storage: [ADR 0003](docs/adr/0003-document-storage.md). LLM Gateway: [ADR 0004](docs/adr/0004-llm-gateway.md). RAG and Q&A: [ADR 0005](docs/adr/0005-rag-and-qa.md). Data access with sqlc: [ADR 0006](docs/adr/0006-sqlc-for-data-access.md).

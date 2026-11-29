@@ -1,0 +1,77 @@
+# sqlc turns the SQL in each context's infra/queries.sql into typed Go code in infra/db.
+# The schema is read from the goose migrations (sqlc skips the "-- +goose Down" sections).
+# Regenerate with `make sqlc`; CI fails if the committed code is stale.
+#
+# The first package defines the shared Go settings (&go); the others reuse them (<<: *go) and
+# set only their output folder.
+version: "2"
+
+sql:
+  - engine: postgresql
+    schema: migrations
+    queries: api/internal/identity/infra/queries.sql
+    gen:
+      go: &go
+        out: api/internal/identity/infra/db
+        package: db
+        sql_package: pgx/v5 # the driver the services already use
+        emit_pointers_for_null_types: true # a NULL column becomes a nil pointer, not a pgtype wrapper
+        omit_unused_structs: true # only the row types a package's queries need
+        overrides:
+          - db_type: uuid
+            go_type: github.com/google/uuid.UUID
+          - db_type: uuid
+            nullable: true
+            go_type:
+              import: github.com/google/uuid
+              type: UUID
+              pointer: true
+          - db_type: timestamptz
+            go_type: time.Time
+          - db_type: timestamptz
+            nullable: true
+            go_type:
+              type: time.Time
+              pointer: true
+          - db_type: citext
+            go_type: string
+          # int, as in the domain types; pgx refuses a value that does not fit in int4.
+          - db_type: pg_catalog.int4
+            go_type: int
+          - db_type: pg_catalog.int4
+            nullable: true
+            go_type:
+              type: int
+              pointer: true
+
+  - engine: postgresql
+    schema: migrations
+    queries: api/internal/workspace/infra/queries.sql
+    gen:
+      go:
+        <<: *go
+        out: api/internal/workspace/infra/db
+
+  - engine: postgresql
+    schema: migrations
+    queries: api/internal/document/infra/queries.sql
+    gen:
+      go:
+        <<: *go
+        out: api/internal/document/infra/db
+
+  - engine: postgresql
+    schema: migrations
+    queries: api/internal/chat/infra/queries.sql
+    gen:
+      go:
+        <<: *go
+        out: api/internal/chat/infra/db
+
+  - engine: postgresql
+    schema: migrations
+    queries: gateway/internal/llm/infra/queries.sql
+    gen:
+      go:
+        <<: *go
+        out: gateway/internal/llm/infra/db

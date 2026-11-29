@@ -36,6 +36,7 @@ COMPOSE := $(shell docker compose version >/dev/null 2>&1 && echo "docker compos
 
 GOOSE := go run github.com/pressly/goose/v3/cmd/goose@v3.26.0
 GOLANGCI_LINT := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.5.0
+SQLC := go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0
 MIGRATIONS_DIR := migrations
 
 .PHONY: help
@@ -80,10 +81,13 @@ test-db: ## Create the enclave_test database if missing and migrate it
 	$(GOOSE) -dir $(MIGRATIONS_DIR) postgres "$(TEST_DATABASE_URL)" up
 
 ##@ Code
-.PHONY: proto setup lint fmt test smoke bench-gateway run-api run-rag run-rag-worker run-gateway rag-reindex rag-eval
+.PHONY: proto sqlc setup lint fmt test smoke bench-gateway run-api run-rag run-rag-worker run-gateway rag-reindex rag-eval
 proto: ## Lint protos and regenerate Go and Python code
 	buf lint
 	buf generate
+
+sqlc: ## Regenerate the typed Go code for every infra/queries.sql (see sqlc.yaml)
+	$(SQLC) generate
 
 setup: ## Install Python dependencies
 	cd rag && uv sync
