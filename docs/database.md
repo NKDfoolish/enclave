@@ -1,0 +1,457 @@
+# Data model
+
+Every place Enclave stores data, what each table, column and key means, and which service owns
+it. Read it together with the [runtime flows](flows/README.md), which show when each row is
+written.
+
+| Store | Holds | Source of truth for |
+|---|---|---|
+| [Postgres](#postgres) | users, workspaces, documents, outbox, AI settings, LLM usage, index state, conversations | everything, including access |
+| [Redis](#redis) | revoked logins, used refresh tokens, rate-limit buckets, ingestion stream | nothing durable: losing it logs nobody in and loses no job |
+| [Qdrant](#qdrant) | chunk vectors with a copy of the document's workspace and visibility | nothing: rebuilt from Postgres + storage (flow 41) |
+| [Object storage](#object-storage) | the uploaded files | file bytes |
+
+## Postgres
+
+Schema changes only through goose migrations in [`migrations/`](../migrations/)
+(`make migrate-new name=...`); never edit a pushed migration. Go code reads and writes through
+sqlc-generated queries in each context's `infra/queries.sql` ([ADR 0006](adr/0006-sqlc-for-data-access.md)).
+Every query on a tenant-owned table filters by `workspace_id`.
+
+Conventions used by every table:
+
+- IDs are `uuid` (`gen_random_uuid()`), except append-only logs (`outbox_jobs`, `llm_usage`,
+  `conversation_messages`), which use `bigint GENERATED ALWAYS AS IDENTITY` because order matters
+  and nobody outside the database refers to them.
+- Times are `timestamptz` in UTC, default `now()`.
+- Enumerations are `text` with a `CHECK (... IN (...))`, not Postgres enums, so adding a value is
+  a plain migration.
+- Deleting a workspace deletes everything in it (`ON DELETE CASCADE`). Deleting a user deletes
+  their memberships and conversations, and sets "who did this" columns to NULL
+  (`ON DELETE SET NULL`) so shared records stay.
+
+### Who owns which table
+
+A table has one writer. Other services may read it, never write it.
+
+| Table | Written by | Also read by | Migration |
+|---|---|---|---|
+| [users](#users) | Core API `identity` | Core API `workspace` (members, invitations) | 00002 |
+| [workspaces](#workspaces) | Core API `workspace` | gateway (does the workspace exist?) | 00002 |
+| [memberships](#memberships) | Core API `workspace` | every Core API context, through `workspace/app` | 00002 |
+| [invitations](#invitations) | Core API `workspace` | — | 00002 |
+| [documents](#documents) | Core API `document` | RAG worker, RAG server (access re-check), `reindex.py` | 00003 |
+| [outbox_jobs](#outbox_jobs) | Core API (any context, through `platform/outbox`) | — | 00003 |
+| [workspace_ai_settings](#workspace_ai_settings) | Core API `workspace` | gateway (every call) | 00004 |
+| [llm_usage](#llm_usage) | gateway | — (reports, later) | 00004 |
+| [document_index](#document_index) | RAG worker | Core API `document` (shows indexing progress) | 00005, 00006 |
+| [conversations](#conversations) | Core API `chat` | — | 00005 |
+| [conversation_messages](#conversation_messages) | Core API `chat` | — | 00005, 00006 |
+| `goose_db_version` | goose | — | created by goose |
+
+### Relationships
+
+```mermaid
+erDiagram
+    users ||--o{ memberships : "belongs through"
+    workspaces ||--o{ memberships : "has"
+    workspaces ||--o{ invitations : "has"
+    users |o--o{ invitations : "invited_by"
+    workspaces ||--o{ documents : "owns"
+    users |o--o{ documents : "uploaded_by"
+    documents ||--o| document_index : "index state"
+    workspaces ||--o| workspace_ai_settings : "AI policy"
+    users |o--o{ workspace_ai_settings : "updated_by"
+    workspaces ||--o{ llm_usage : "billed to"
+    workspaces ||--o{ conversations : "contains"
+    users ||--o{ conversations : "owns"
+    conversations ||--o{ conversation_messages : "has"
+
+    users {
+        uuid id PK
+        citext email UK
+        text display_name
+        text password_hash
+        timestamptz created_at
+    }
+    workspaces {
+        uuid id PK
+        text name
+        timestamptz created_at
+    }
+    memberships {
+        uuid workspace_id PK,FK
+        uuid user_id PK,FK
+        text role
+        timestamptz created_at
+    }
+    invitations {
+        uuid id PK
+        uuid workspace_id FK
+        citext email
+        text role
+        bytea token_hash UK
+        uuid invited_by FK
+        timestamptz expires_at
+        timestamptz accepted_at
+        timestamptz revoked_at
+    }
+    documents {
+        uuid id PK
+        uuid workspace_id FK
+        text title
+        text filename
+        text content_type
+        bigint size_bytes
+        bytea sha256
+        text storage_key UK
+        text visibility
+        text status
+        uuid uploaded_by FK
+    }
+    document_index {
+        uuid document_id PK,FK
+        text status
+        text embedding_model
+        bytea content_sha256
+        text indexed_title
+        int chunk_count
+    }
+    outbox_jobs {
+        bigint id PK
+        text kind
+        jsonb payload
+        int attempts
+        timestamptz run_after
+        timestamptz locked_until
+        uuid lease_token
+        timestamptz dead_at
+    }
+    workspace_ai_settings {
+        uuid workspace_id PK,FK
+        text_array external_providers
+        uuid updated_by FK
+    }
+    llm_usage {
+        bigint id PK
+        uuid workspace_id FK
+        text kind
+        text model_alias
+        text provider
+        int attempt
+        text status
+        bigint cost_microusd
+    }
+    conversations {
+        uuid id PK
+        uuid workspace_id FK
+        uuid user_id FK
+        text title
+        timestamptz updated_at
+    }
+    conversation_messages {
+        bigint id PK
+        uuid conversation_id FK
+        text role
+        text content
+        jsonb citations
+        boolean grounded
+        uuid_array source_document_ids
+    }
+```
+
+`outbox_jobs` has no foreign key: a job's payload names a document that may already be deleted
+(that is the point of `document.delete_object`).
+
+---
+
+### users
+
+A person who can log in. Identity only: what a user may do lives in [memberships](#memberships).
+Queries: `api/internal/identity/infra/queries.sql`. Flows: 5, 6.
+
+| Column | Type | Null | Default | Meaning |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | Primary key; the `sub` claim of the user's JWTs. |
+| `email` | citext | no | | Login name. `citext` compares case-insensitively, so `A@x.com` and `a@x.com` are one account. Stored normalised (trimmed). Unique. |
+| `display_name` | text | no | | Name shown to other members. 1–100 characters (`CHECK`). |
+| `password_hash` | text | no | | argon2id hash in PHC format (`$argon2id$v=19$m=...,t=...,p=...$salt$hash`): the parameters and salt travel with the hash, so they can change later. The password itself is never stored or logged. |
+| `created_at` | timestamptz | no | `now()` | When the account was registered. |
+
+Constraints: `UNIQUE (email)` — a second registration gets `409 email_taken`.
+
+### workspaces
+
+The tenant. Every document, conversation, AI setting and model call belongs to one.
+Queries: `api/internal/workspace/infra/queries.sql`. Flows: 11, 12.
+
+| Column | Type | Null | Default | Meaning |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | Primary key; the `{workspaceID}` in every `/v1/workspaces/...` URL and the `X-Enclave-Workspace-ID` header sent to the gateway. |
+| `name` | text | no | | Shown in the UI. 1–100 characters. Not unique: two companies may share a name. |
+| `created_at` | timestamptz | no | `now()` | |
+
+A workspace is always created together with its first admin membership, in one transaction.
+
+### memberships
+
+Who belongs to which workspace, with which role. Read on **every** authenticated request
+(flow 8), so a change applies to the very next request.
+
+| Column | Type | Null | Default | Meaning |
+|---|---|---|---|---|
+| `workspace_id` | uuid | no | | FK → `workspaces`, cascade. |
+| `user_id` | uuid | no | | FK → `users`, cascade. |
+| `role` | text | no | | `admin` (manages members and AI settings), `staff` (manages documents), `client` (reads shared documents, asks). See the role tables in [workspaces flows](flows/workspaces.md) and [documents flows](flows/documents.md). |
+| `created_at` | timestamptz | no | `now()` | When the user joined; shown as "joined" in the member list. |
+
+Constraints and indexes:
+
+- `PRIMARY KEY (workspace_id, user_id)` — one role per user per workspace; also serves "members of
+  this workspace".
+- `memberships_user_id_idx (user_id)` — "which workspaces does this user belong to?" (flow 12).
+- The application keeps at least one admin per workspace (`CheckAdminRemains`, flow 17); the
+  workspace row is locked `FOR UPDATE` while checking, so two concurrent demotions cannot both pass.
+
+### invitations
+
+An offer to join a workspace with a role, sent to an email address. Flows: 14, 15, 16.
+
+| Column | Type | Null | Default | Meaning |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | Primary key; used to revoke. |
+| `workspace_id` | uuid | no | | FK → `workspaces`, cascade. |
+| `email` | citext | no | | Who may accept: the accepting user must be logged in with this address (else 403). |
+| `role` | text | no | | Role granted on accept: `admin`, `staff` or `client`. |
+| `token_hash` | bytea | no | | SHA-256 of the random 128-bit token in the invite link. The token itself is returned once to the admin and never stored, so a database leak does not leak usable links. Unique. |
+| `invited_by` | uuid | yes | | FK → `users`, set NULL if that admin's account is deleted. |
+| `created_at` | timestamptz | no | `now()` | |
+| `expires_at` | timestamptz | no | | `created_at` + 7 days. |
+| `accepted_at` | timestamptz | yes | | Set once, by the accept transaction (`WHERE` still open, so two concurrent accepts cannot both win). |
+| `revoked_at` | timestamptz | yes | | Set when an admin revokes it. |
+
+An invitation is **open** while `accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now()`.
+
+Indexes:
+
+- `UNIQUE (token_hash)` — lookup on accept.
+- `invitations_open_email_idx UNIQUE (workspace_id, email) WHERE accepted_at IS NULL AND revoked_at IS NULL`
+  — at most one pending invitation per email per workspace (`409 invitation_pending`). Expired
+  ones still count, so creating a new invitation first closes expired ones in the same transaction.
+
+### documents
+
+A file in a workspace's library: metadata here, bytes in [object storage](#object-storage).
+Queries: `api/internal/document/infra/queries.sql`. Flows: 19–26. State diagram:
+[documents flows](flows/documents.md).
+
+| Column | Type | Null | Default | Meaning |
+|---|---|---|---|---|
+| `id` | uuid | no | | Primary key, generated by the API **before** the insert, because the storage key is built from it. |
+| `workspace_id` | uuid | no | | FK → `workspaces`, cascade. |
+| `title` | text | no | | Display name, editable (flow 24). 1–200 characters. Also embedded with every chunk, so a rename re-indexes the document. |
+| `filename` | text | no | | The uploaded file's name, cleaned (last path element, no control characters). Used only for display and the download's `Content-Disposition`; never part of a storage path. 1–255 characters. |
+| `content_type` | text | no | | `application/pdf`, `text/markdown` or the DOCX type. Decided from the extension at upload, then confirmed from the bytes by the content check (flow 20). |
+| `size_bytes` | bigint | no | | Size the browser declared. The presigned PUT enforces it, and the content check compares the stored size. `> 0`. |
+| `sha256` | bytea | yes | | SHA-256 of the stored bytes, set when the document becomes `ready`. The RAG worker compares it with `document_index.content_sha256` to skip unchanged files. |
+| `storage_key` | text | no | | Object key in the bucket: `workspaces/{workspace_id}/documents/{id}`. Built from IDs only, so no user input reaches a path. Unique. |
+| `visibility` | text | no | `'internal'` | `internal`: admin and staff only. `client_common`: also clients. New documents are internal; sharing is an explicit action. |
+| `status` | text | no | `'uploading'` | `uploading` → `processing` → `ready` or `failed` (see the state diagram). Only `ready` documents can be downloaded, searched or cited. |
+| `failure_reason` | text | yes | | Why the content check failed, shown in the UI. NULL unless `status = 'failed'`. |
+| `uploaded_by` | uuid | yes | | FK → `users`, set NULL if that account is deleted. |
+| `created_at` | timestamptz | no | `now()` | Sort key of the library (newest first). |
+| `updated_at` | timestamptz | no | `now()` | Last change of title, visibility or status. |
+
+Indexes:
+
+- `UNIQUE (storage_key)`.
+- `documents_workspace_page_idx (workspace_id, created_at DESC, id DESC)` — keyset pagination
+  (flow 21): `WHERE (created_at, id) < cursor ORDER BY created_at DESC, id DESC` reads the index in
+  order, and `id` breaks ties between rows created in the same microsecond.
+- `documents_uploading_idx (created_at) WHERE status = 'uploading'` — partial index for the
+  abandoned-upload sweep (flow 26); it only contains the few rows still uploading.
+
+### outbox_jobs
+
+Work to do after a transaction commits, written in that same transaction (transactional outbox,
+flow 27). Code: `internal/platform/outbox/outbox.go` (hand-written SQL, not sqlc). Job kinds and
+payloads: [outbox flows](flows/outbox.md).
+
+| Column | Type | Null | Default | Meaning |
+|---|---|---|---|---|
+| `id` | bigint | no | identity | Primary key; increasing, so "oldest first" is cheap. |
+| `kind` | text | no | | Which handler runs it, e.g. `document.validate_upload`. A worker only claims kinds it has a handler for. |
+| `payload` | jsonb | no | | Handler input, e.g. `{"document_id": "..."}` or `{"storage_key": "..."}`. Only IDs, never document text. |
+| `attempts` | integer | no | `0` | Incremented on every claim. At 10 failures the job is dead. |
+| `run_after` | timestamptz | no | `now()` | Not before this time. Set to now + backoff (2^attempts s with jitter, max 1 h) after a failure. |
+| `locked_until` | timestamptz | yes | | Lease deadline: a claimed job belongs to its worker until then (now + 5 min, renewed every 100 s). An expired lease means the worker died; another may claim the job. |
+| `lease_token` | uuid | yes | | Random token written by the claim. Every finishing statement says `WHERE id AND lease_token = $token`, so a worker that lost its lease changes nothing (fencing). |
+| `last_error` | text | yes | | The handler's last error, for whoever investigates. |
+| `dead_at` | timestamptz | yes | | Set after 10 failed attempts: the job stops retrying and waits for a human. |
+| `created_at` | timestamptz | no | `now()` | When the change that needed the job committed. |
+
+A finished job is **deleted**, so the table holds only pending, running and dead jobs.
+
+Index: `outbox_jobs_due_idx (run_after) WHERE dead_at IS NULL` — the claim query's "oldest due
+job", skipping dead ones.
+
+### workspace_ai_settings
+
+Which **external** AI providers (hosted outside Enclave) may receive the workspace's content.
+Owned by the Core API (admins edit it, flow 18); the gateway reads it on every call (flow 29).
+Queries: `api/internal/workspace/infra/queries.sql`, `gateway/internal/llm/infra/queries.sql`.
+
+| Column | Type | Null | Default | Meaning |
+|---|---|---|---|---|
+| `workspace_id` | uuid | no | | Primary key and FK → `workspaces`, cascade. One row per workspace at most. |
+| `external_providers` | text[] | no | `'{}'` | Provider names from the gateway catalog with `"external": true`, e.g. `{nvidia}`. Sorted, no duplicates. Local providers (Ollama) are always allowed and never listed. |
+| `updated_by` | uuid | yes | | FK → `users`: the admin who saved it last; NULL if that account is gone. |
+| `updated_at` | timestamptz | no | `now()` | |
+
+No row means the default: no external provider. Saving is an upsert
+(`INSERT ... ON CONFLICT (workspace_id) DO UPDATE`).
+
+### llm_usage
+
+One row per **provider call** made by the gateway, including failed attempts and fallbacks, so
+cost and reliability can be measured per workspace. Written only by the gateway (flows 29–34).
+
+| Column | Type | Null | Default | Meaning |
+|---|---|---|---|---|
+| `id` | bigint | no | identity | Primary key. |
+| `workspace_id` | uuid | no | | FK → `workspaces`, cascade. The workspace billed. |
+| `caller` | text | no | | Name of the service token used, from `GATEWAY_SERVICE_TOKENS` (`name=token`): `rag` for the RAG server and worker, `dev` for local tools such as the eval judge. |
+| `request_id` | text | no | | The caller's request ID, to join with logs. Two rows share it when the gateway fell back. |
+| `kind` | text | no | | `chat` or `embedding`. |
+| `model_alias` | text | no | | Alias the caller asked for, e.g. `chat-fast`. |
+| `provider` | text | no | | Provider that was called, e.g. `ollama`, `nvidia`. |
+| `provider_model` | text | no | | The provider's own model name, e.g. `llama3.2:3b`. |
+| `attempt` | integer | no | | 1 for the first route tried, 2 for the first fallback, ... `>= 1`. |
+| `status` | text | no | | `ok` (answered in full), `failed` (failed before any output; the gateway may fall back), `interrupted` (failed after output began), `cancelled` (the caller left). |
+| `error_code` | text | yes | | Stable error code when not `ok`: `first_token_timeout`, `request_timeout`, `cancelled`, `provider_unreachable`, `provider_status_{code}` (e.g. `provider_status_503`) or `error` (`app/attempt.go`). |
+| `input_tokens` | integer | no | `0` | Prompt tokens as reported by the provider. |
+| `output_tokens` | integer | no | `0` | Completion tokens. |
+| `tokens_estimated` | boolean | no | `false` | True when the provider never reported usage (stream cut short) and the gateway estimated it from the text. |
+| `cost_microusd` | bigint | no | `0` | Cost in millionths of a US dollar, from the catalog's per-million-token prices, so sums stay exact integers. Local models cost 0. |
+| `latency_ms` | integer | no | | Whole call duration. |
+| `first_token_ms` | integer | yes | | Time to the first token; NULL when none arrived. |
+| `created_at` | timestamptz | no | `now()` | |
+
+Index: `llm_usage_workspace_time_idx (workspace_id, created_at DESC)` — "usage of this workspace
+over time".
+
+### document_index
+
+The search index's state per document, written by the RAG worker after each sync (flow 39) and
+read by the Core API to show `index_status` (`LEFT JOIN` in the document queries).
+
+| Column | Type | Null | Default | Meaning |
+|---|---|---|---|---|
+| `document_id` | uuid | no | | Primary key and FK → `documents`, cascade: deleting a document deletes its row. |
+| `status` | text | no | | `indexed` (its chunks are in Qdrant) or `failed` (permanent problem, e.g. a scanned PDF with no text). |
+| `embedding_model` | text | no | | Gateway alias that produced the vectors, e.g. `embed-local`. If the configured model differs, the document must be embedded again: vectors of two models cannot be compared. |
+| `content_sha256` | bytea | yes | | `documents.sha256` of the file that was indexed. |
+| `indexed_title` | text | yes | | Title embedded with the chunks (added in 00006). With the same file, model and title, a sync only refreshes the visibility payload. |
+| `chunk_count` | integer | no | `0` | Number of chunks written; used to delete leftover chunks when a new version is shorter. |
+| `error` | text | yes | | Why indexing failed, shown in the UI. |
+| `updated_at` | timestamptz | no | `now()` | |
+
+How the API reads it: a `ready` document with **no row** is `pending` (indexing not finished);
+a non-ready document has no index status at all.
+
+### conversations
+
+A private Q&A thread of one user in one workspace (flow 42). Queries:
+`api/internal/chat/infra/queries.sql`.
+
+| Column | Type | Null | Default | Meaning |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | Primary key. |
+| `workspace_id` | uuid | no | | FK → `workspaces`, cascade. |
+| `user_id` | uuid | no | | FK → `users`, cascade. The only user who can see it; every query filters by it. |
+| `title` | text | no | `''` | Set from the first question (`TitleFrom`), then kept. At most 200 characters. |
+| `created_at` | timestamptz | no | `now()` | |
+| `updated_at` | timestamptz | no | `now()` | Bumped on every question; the list is ordered by it. |
+
+Index: `conversations_owner_idx (workspace_id, user_id, updated_at DESC)` — "my conversations in
+this workspace, most recent first".
+
+### conversation_messages
+
+Questions and answers in a conversation, in order (flows 43–46).
+
+| Column | Type | Null | Default | Meaning |
+|---|---|---|---|---|
+| `id` | bigint | no | identity | Primary key; also the order of messages. |
+| `conversation_id` | uuid | no | | FK → `conversations`, cascade. |
+| `role` | text | no | | `user` (a question) or `assistant` (an answer). |
+| `content` | text | no | | The question, or the full answer text. An answer is stored only once it finished. |
+| `citations` | jsonb | no | `'[]'` | Sources the answer cites: `[{number, document_id, title, page, section, snippet}]`. `number` matches the `[1]` markers in the text. |
+| `grounded` | boolean | no | `false` | True when the answer cites at least one source; false for "not enough information". |
+| `source_document_ids` | uuid[] | yes | | Every document the answer's model context depended on: the retrieved sources plus the documents behind the history it was given (added in 00006). If the reader can no longer read any of them, the answer is hidden. An answer citing nothing stores `{}`. NULL on an answer marks one stored before this column existed; it is hidden for safety, since its context cannot be reconstructed. Questions store NULL and are never hidden. |
+| `created_at` | timestamptz | no | `now()` | |
+
+Index: `conversation_messages_conversation_idx (conversation_id, id)` — load a conversation in order.
+
+### Migrations
+
+| File | Adds |
+|---|---|
+| `00001_init.sql` | `citext` extension |
+| `00002_identity_and_workspaces.sql` | `users`, `workspaces`, `memberships`, `invitations` |
+| `00003_documents_and_outbox.sql` | `documents`, `outbox_jobs` |
+| `00004_ai_settings_and_llm_usage.sql` | `workspace_ai_settings`, `llm_usage` |
+| `00005_search_index_and_conversations.sql` | `document_index`, `conversations`, `conversation_messages` |
+| `00006_rag_provenance_and_backfill.sql` | `conversation_messages.source_document_ids`, `document_index.indexed_title`; queues a `document.sync_search_index` job for every ready document (data migration) |
+
+---
+
+## Redis
+
+Short-lived state only; no key is the only copy of anything that matters. Flows that use each
+key are linked.
+
+| Key | Type | Value | TTL | Written by | Purpose |
+|---|---|---|---|---|---|
+| `auth:revoked-family:{fid}` | string | `"1"` | 7 days (the refresh token's lifetime) | Core API `identity` | The login family `fid` is logged out or was stolen: every access and refresh token carrying it is rejected (flows 8–10). Redis down → requests fail closed (500). |
+| `auth:used-refresh:{jti}` | string | Unix ms of the first use | remaining life of that refresh token | Core API `identity` | Detects refresh-token reuse with `SET NX GET`: a second use within 10 s is a race between tabs (409); later, a stolen copy (flow 9). |
+| `gateway:ratelimit:{workspace_id}` | hash | `tokens` (float), `at` (Redis ms) | until a full refill, then the default state | gateway Lua script | Token bucket, capacity 20, refill 1/s, per workspace (flow 36). |
+| `rag:ingest` | stream | entries `{document_id}` | entries are `XDEL`ed once handled | Core API outbox worker (`XADD`), RAG worker (`XACK`/`XDEL`) | Which documents to sync into the index (flows 38–40). Consumer group `indexers`, created at offset 0 so earlier entries are processed. |
+| `rag:ingest:dead` | stream | `{document_id, message_id, error}` | `MAXLEN ~100000` | RAG worker | Messages that failed 5 deliveries, kept for a human (flow 40). |
+
+## Qdrant
+
+Written only by the RAG worker (flow 39), searched by the RAG server (flow 45). Code:
+`rag/src/rag/infra/vectors.py`.
+
+- **One collection per embedding model**: `chunks_{alias}`, e.g. `chunks_embed-local`. Vectors of
+  two models cannot be compared, so changing `RAG_EMBEDDING_MODEL` writes a new collection
+  (flow 41). The vector size is taken from the first batch (768 for `nomic-embed-text`); an
+  existing collection with another size is an error. Distance: cosine.
+- **One point per chunk.** Point ID = `uuid5(namespace, "{document_id}:{chunk_index}")`, so
+  re-indexing overwrites points instead of adding duplicates.
+
+| Payload field | Indexed | Meaning |
+|---|---|---|
+| `workspace_id` | keyword | Copy of `documents.workspace_id`; every search filters on it. |
+| `document_id` | keyword | Copy of `documents.id`; used to delete or update a document's points. |
+| `visibility` | keyword | Copy of `documents.visibility`; search filters on the caller's allowed visibilities. Updated in place on share/unshare. |
+| `chunk_index` | integer | Position of the chunk in the document (0-based); deleting `chunk_index >= new count` removes leftovers. |
+| `text` | no | The chunk text (≤ 1200 characters, 200 overlap), returned as the passage. |
+| `page` | no | PDF page number (1-based), 0 when not applicable. |
+| `heading` | no | Section heading from DOCX/Markdown, shown as the citation's section. |
+
+The payload copies are only a **pre-filter**: after every search, the RAG server re-checks the
+found documents in Postgres (`status = 'ready'`, visibility allowed) and drops the rest (flow 45).
+
+## Object storage
+
+RustFS locally, Amazon S3 in AWS ([ADR 0003](adr/0003-document-storage.md)). One private bucket
+(`OBJECTSTORE_BUCKET`).
+
+| Key | Content | Written by | Read by | Deleted by |
+|---|---|---|---|---|
+| `workspaces/{workspace_id}/documents/{document_id}` | The uploaded file, byte for byte | the browser, through a presigned PUT (15 min, exact size and type) | content check (flow 20), RAG worker (flow 39), the browser through a presigned GET (60 s) | outbox job `document.delete_object` (flows 20, 25, 26) |
+
+The key is built from IDs only (`document/domain.StorageKey`), and stored in
+`documents.storage_key`. The bucket allows CORS only from the app's origin.

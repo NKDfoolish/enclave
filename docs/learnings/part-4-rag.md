@@ -1,6 +1,6 @@
 # Part 4: RAG and Q&A — Summary
 
-Branch: `part-4-rag`. Flow diagrams: [docs/flows.md](../flows.md) sections 29–34.
+Branch: `part-4-rag`. Flow diagrams: [indexing](../flows/indexing.md) (flows 37–41) and [chat](../flows/chat.md) (flows 42–47).
 Decisions and trade-offs: [ADR 0005](../adr/0005-rag-and-qa.md).
 
 The plan's "Done when" criteria:

@@ -1,6 +1,6 @@
 # Part 2: Document library — Summary
 
-Branch: `part-2-document-library`. Flow diagrams: [docs/flows.md](../flows.md) sections 13–20.
+Branch: `part-2-document-library`. Flow diagrams: [documents](../flows/documents.md) (flows 19–26) and [outbox](../flows/outbox.md) (flow 27).
 Decisions and trade-offs: [ADR 0003](../adr/0003-document-storage.md).
 
 The plan's "Done when" criteria:

@@ -1,6 +1,6 @@
 # Part 3: LLM Gateway — Summary
 
-Branch: `part-3-llm-gateway`. Flow diagrams: [docs/flows.md](../flows.md) sections 21–28.
+Branch: `part-3-llm-gateway`. Flow diagrams: [gateway](../flows/gateway.md) (flows 28–36) and [AI settings](../flows/workspaces.md#18-view-and-change-ai-settings) (flow 18).
 Decisions and trade-offs: [ADR 0004](../adr/0004-llm-gateway.md).
 
 The plan's "Done when" criteria:

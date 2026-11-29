@@ -14,7 +14,7 @@ answers. Without a single place for those calls:
 - a workspace's questions and document excerpts could reach a provider outside Enclave without
   the workspace admin ever agreeing to it.
 
-Flows: [docs/flows.md](../flows.md), sections 21–28.
+Flows: [gateway](../flows/gateway.md) (28–36) and [AI settings](../flows/workspaces.md#18-view-and-change-ai-settings) (18). Tables: [llm_usage](../database.md#llm_usage), [workspace_ai_settings](../database.md#workspace_ai_settings).
 
 ## Decision
 

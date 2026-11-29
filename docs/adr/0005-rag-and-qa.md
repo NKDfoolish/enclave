@@ -14,7 +14,7 @@ Part 4 answers members' questions from the workspace's documents, with citations
   read one of its sources;
 - keep the search index in step with documents through retries, crashes and deletes.
 
-Flows: [docs/flows.md](../flows.md), sections 29–34. Measurements: [Part 4 learnings](../learnings/part-4-rag.md).
+Flows: [indexing](../flows/indexing.md) (37–41) and [chat](../flows/chat.md) (42–47). Data: [document_index](../database.md#document_index), [conversations](../database.md#conversations), [Qdrant](../database.md#qdrant). Measurements: [Part 4 learnings](../learnings/part-4-rag.md).
 
 ## Decision
 

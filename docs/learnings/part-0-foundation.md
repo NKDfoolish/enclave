@@ -2,7 +2,7 @@
 
 Completed: 2026-10-11 · CI green on `main`.
 
-Flow diagrams for this part: [docs/flows.md](../flows.md) sections 1–3.
+Flow diagrams for this part: [docs/flows/platform.md](../flows/platform.md) (flows 1–4).
 
 The plan's "Done when" criteria:
 

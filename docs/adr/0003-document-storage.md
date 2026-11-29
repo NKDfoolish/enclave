@@ -12,7 +12,7 @@ Part 2 stores users' original files (PDF, Markdown, DOCX, up to 25 MB) and must:
 - never keep the file of a deleted document;
 - never serve a file that is not what it claims to be.
 
-Flows: [docs/flows.md](../flows.md), sections 13–20.
+Flows: [documents](../flows/documents.md) (19–26) and [outbox](../flows/outbox.md) (27). Tables: [documents](../database.md#documents), [outbox_jobs](../database.md#outbox_jobs).
 
 ## Decision
 
