@@ -2,7 +2,7 @@
 
 A private document workspace: businesses keep a document library, share selected documents with their clients, and ask questions answered with source citations under enforced permissions.
 
-The full plan is in [ENCLAVE_PLAN_EN.md](ENCLAVE_PLAN_EN.md). Notes from each part go in [docs/learnings/](docs/learnings/); architecture decisions in [docs/adr/](docs/adr/); coding rules in [docs/conventions.md](docs/conventions.md); every runtime flow as a sequence diagram in [docs/flows.md](docs/flows.md).
+**New here? Start with [docs/architecture.md](docs/architecture.md)** (15 minutes, no code needed), then the documentation map in [docs/README.md](docs/README.md): components inside each service, every runtime flow as a sequence diagram, every stored field, and the decision records. The full plan is in [ENCLAVE_PLAN_EN.md](ENCLAVE_PLAN_EN.md).
 
 ## Repository layout
 

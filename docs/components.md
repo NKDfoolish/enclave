@@ -1,0 +1,344 @@
+# Components (inside each service)
+
+C4 level 3: the building blocks inside each container from [architecture.md](architecture.md),
+how they depend on each other, and the domain model they share. For the layering rule itself see
+[ADR 0001](adr/0001-go-code-structure.md); for behaviour over time see [flows/](flows/README.md).
+
+- [1. The layering rule](#1-the-layering-rule)
+- [2. Core API](#2-core-api)
+- [3. Shared Go platform](#3-shared-go-platform)
+- [4. LLM Gateway](#4-llm-gateway)
+- [5. RAG service](#5-rag-service)
+- [6. Domain model](#6-domain-model)
+- [7. Contracts between services](#7-contracts-between-services)
+
+---
+
+## 1. The layering rule
+
+Every service, in Go and in Python, splits each bounded context into the same four layers.
+Dependencies point inward; `domain` imports nothing from the other layers.
+
+```mermaid
+flowchart LR
+    transport["<b>transport</b><br/>HTTP / gRPC handlers:<br/>decode, call app, map errors"]
+    app["<b>app</b><br/>use cases: permission checks,<br/>orchestration; declares the<br/>interfaces (ports) it needs"]
+    domain["<b>domain</b><br/>types, rules, sentinel errors;<br/>pure, no I/O"]
+    infra["<b>infra</b><br/>adapters: Postgres (sqlc), Redis,<br/>S3, gRPC/HTTP clients"]
+    cmd["<b>cmd/ · main.py</b><br/>the only place that builds<br/>concrete types and wires them"]
+
+    transport --> app --> domain
+    infra --> domain
+    infra -. "implements ports of" .-> app
+    cmd -. "constructs" .-> transport
+    cmd -. "constructs" .-> infra
+```
+
+| Layer | May import | Example |
+|---|---|---|
+| `domain` | standard library only | `document/domain`: `Visibility`, `IsVisibleTo(role)`, `ErrNotFound` |
+| `app` | `domain`, other contexts' `app` (through a small interface it declares) | `document/app.Service.Update` checks the role, then calls `Repository.UpdateDetails` |
+| `infra` | `domain`, generated `infra/db`, drivers | `document/infra.Repository` runs the sqlc queries and the outbox insert in one transaction |
+| `transport` | `app`, `domain` | `document/transport.Handler.update` parses JSON, maps `ErrForbidden` → 403 |
+
+Why it matters: a use case can be tested with small hand-written fakes for its ports, and swapping
+an adapter (e.g. RustFS → S3) touches only `infra` and `cmd`.
+
+## 2. Core API
+
+`api/`. One process, four bounded contexts plus shared helpers. Wiring: `api/cmd/api/main.go`;
+every route: `api/cmd/api/routes.go`.
+
+```mermaid
+flowchart TB
+    subgraph http ["HTTP layer"]
+        mw["httpserver middleware<br/>RequestID → AccessLog → Recover"]
+        mux["ServeMux (routes.go)"]
+        auth["identity.RequireAuth<br/>(middleware)"]
+        webui["web.Handler<br/>embedded UI + CSP"]
+    end
+
+    subgraph identity ["identity"]
+        idT["transport<br/>/v1/auth/*, /v1/me"]
+        idA["app.Service<br/>register, login, refresh,<br/>logout, Authenticate"]
+        idI["infra<br/>Postgres users · Redis revocations"]
+    end
+    subgraph workspace ["workspace"]
+        wsT["transport<br/>workspaces, members,<br/>invitations, ai-settings"]
+        wsA["app.Service<br/>MemberRole, Invite, Accept,<br/>ChangeRole, AISettings ..."]
+        wsI["infra<br/>Postgres"]
+    end
+    subgraph document ["document"]
+        docT["transport<br/>documents, download"]
+        docA["app.Service<br/>CreateUpload, List, Update,<br/>Delete, Readable + job handlers"]
+        docI["infra<br/>Postgres + outbox · SearchIndex (Redis)"]
+    end
+    subgraph chat ["chat"]
+        chT["transport<br/>conversations, SSE ask"]
+        chA["app.Service<br/>Start, Get, Ask"]
+        chI["infra<br/>Postgres · Answerer (gRPC)"]
+    end
+
+    bg["Background goroutines<br/>outbox.Worker · upload sweep ticker"]
+    ragc["ragclient<br/>gRPC client + service token"]
+    store["objectstore<br/>S3 client, presign"]
+
+    mw --> mux
+    mux --> webui
+    mux --> idT
+    mux --> auth
+    auth --> wsT & docT & chT
+    auth -->|"Authenticate"| idA
+    idT --> idA --> idI
+    wsT --> wsA --> wsI
+    docT --> docA --> docI
+    chT --> chA --> chI
+    docA -->|"Memberships.MemberRole"| wsA
+    chA -->|"Memberships.MemberRole"| wsA
+    chA -->|"Documents.Readable"| docA
+    docA --> store
+    chI --> ragc
+    bg -->|"validate_upload, delete_object,<br/>sync_search_index"| docA
+```
+
+| Context | Owns | Depends on | Key rules it enforces |
+|---|---|---|---|
+| `identity` | users, login tokens | — | argon2id, constant-time login, refresh rotation and reuse detection ([ADR 0002](adr/0002-jwt-authentication.md)) |
+| `workspace` | workspaces, memberships, invitations, AI settings | — | roles, last admin, invitation lifecycle; **the** answer to "what is this caller's role here?" |
+| `document` | documents, stored files, index sync | `workspace` (role) | who may see or change a document; status machine; outbox jobs ([ADR 0003](adr/0003-document-storage.md)) |
+| `chat` | conversations, messages | `workspace` (role), `document` (readable now?), RAG (answers) | owner-only conversations, hiding answers whose sources became unreadable ([ADR 0005](adr/0005-rag-and-qa.md)) |
+
+Contexts never read each other's tables. When `chat` needs to know whether a document is still
+readable it calls `document/app.Readable` through its own one-method interface `Documents`.
+
+Other packages in `api/internal/`:
+
+| Package | Purpose |
+|---|---|
+| `authn` | The `Principal` (user ID, email) put in the request context by `RequireAuth`; shared by every context. |
+| `config` | Reads and validates every `API_*` setting at startup, reporting all problems at once. |
+| `diagnostics` | `/healthz` and the debug RAG ping. |
+| `ragclient` | gRPC client for `rag.v1.RagService` with the service token and deadlines. |
+
+## 3. Shared Go platform
+
+`internal/platform/`: plumbing used by both Go services. A package moves here when a second
+service needs it.
+
+| Package | Purpose | Used by |
+|---|---|---|
+| `httpserver` | Middleware chain, `ReadJSON`, `WriteJSON`, `WriteError`, graceful `Run` | Core API, gateway |
+| `postgres` | Opens the pgx pool; recognises Postgres errors (unique violation, ...) for infra to translate | Core API, gateway |
+| `redis` | Opens the go-redis client for short-lived shared state | Core API, gateway |
+| `outbox` | `Enqueue(tx, job)` and the leasing `Worker` ([flow 27](flows/outbox.md)) | Core API |
+| `objectstore` | S3 client: presign PUT/GET, HEAD, GET, DELETE | Core API |
+| `securetoken` | Random token + SHA-256 hash (invitation links) | Core API |
+| `email` | Normalise and validate an address | Core API |
+| `env` | Reads environment variables and collects every problem, so startup reports all of them at once | both configs |
+| `testenv` | Gives integration tests the real Postgres, Redis and storage from `TEST_*` variables; skips locally if missing, fails in CI | integration tests |
+
+## 4. LLM Gateway
+
+`gateway/`. One bounded context, `llm`. Wiring: `gateway/cmd/gateway/main.go`; aliases and
+routes: `gateway/catalog.json`.
+
+```mermaid
+flowchart LR
+    caller["RAG server / worker<br/>eval"]
+    subgraph gw ["gateway"]
+        t["<b>transport</b><br/>ServiceAuth (Bearer)<br/>/v1/chat/completions (SSE or JSON)<br/>/v1/embeddings · /v1/models"]
+        a["<b>app.Service</b><br/>validate → resolve alias → filter routes by policy<br/>→ rate limit → attempt route 1, 2, ...<br/>first-token timeout · usage accounting"]
+        d["<b>domain</b><br/>Catalog, Alias, Route, Provider, Price<br/>Policy, Chunk, Usage, ProviderError"]
+        subgraph infra ["infra"]
+            oa["openai adapter<br/>net/http + SSE reader"]
+            an["anthropic adapter<br/>official SDK"]
+            pgI["Postgres<br/>Policy, RecordUsage"]
+            rl["RateLimiter<br/>Redis Lua token bucket"]
+        end
+    end
+    caller --> t --> a --> d
+    a -->|"ChatProvider / Embedder"| oa & an
+    a -->|"Policies, UsageRecorder"| pgI
+    a -->|"RateLimiter"| rl
+    oa --> ollama["Ollama · NVIDIA · OpenAI"]
+    an --> anth["Anthropic"]
+```
+
+The ports `app` declares (`app/service.go`): `ChatProvider`, `Embedder`, `Policies`,
+`RateLimiter`, `UsageRecorder`, `ChatOutput`. `ChatOutput` is how streaming stays out of the
+use case: `transport` passes an `sseOutput` (streams) or a `collectOutput` (one JSON body), and
+`app` only calls `Begin(route)` and `Write(chunk)`. Calling `Begin` is the commit point after
+which no fallback happens ([flows 29–33](flows/gateway.md)).
+
+## 5. RAG service
+
+`rag/src/rag/`, two entry points sharing the same layers. `app` declares what it needs as
+`typing.Protocol`s and never imports `infra`; `main.py` and `worker.py` wire concrete classes in.
+
+```mermaid
+flowchart TB
+    subgraph entry ["Entry points"]
+        main["main.py<br/>gRPC server"]
+        worker["worker.py<br/>stream consumer loop"]
+        reindex["reindex.py<br/>queue every ready document"]
+    end
+    subgraph transport ["transport"]
+        grpc["grpc_server.RagService<br/>Ping, Answer (stream)<br/>service-token check"]
+    end
+    subgraph app ["app"]
+        answerer["Answerer<br/>retrieve → number sources<br/>→ stream answer → cited numbers"]
+        indexer["Indexer.sync<br/>reconcile one document"]
+    end
+    subgraph domain ["domain"]
+        dAns["answer.py<br/>Passage, Source, Turn,<br/>build_messages, cited_numbers"]
+        dChunk["chunks.py<br/>Section, Chunk, chunk_sections"]
+        dDoc["documents.py<br/>DocumentRecord, IndexState,<br/>ParseError, GatewayError"]
+    end
+    subgraph infra ["infra"]
+        gwc["gateway.Gateway<br/>OpenAI client → LLM Gateway"]
+        vec["vectors.VectorStore<br/>Qdrant"]
+        pgR["postgres.Documents<br/>read documents, access check,<br/>document_index, advisory lock"]
+        st["storage.ObjectStore<br/>boto3 S3"]
+        parse["parsing.parse_document<br/>PDF, DOCX, Markdown"]
+        q["queue.IngestQueue<br/>Redis Stream, group, dead letter"]
+    end
+
+    main --> grpc --> answerer
+    worker --> q
+    worker --> indexer
+    reindex --> q
+    answerer --> dAns
+    indexer --> dChunk & dDoc
+    answerer -->|"Embedder, ChatModel"| gwc
+    answerer -->|"PassageSearch"| vec
+    answerer -->|"AccessCheck"| pgR
+    indexer -->|"DocumentSource"| pgR
+    indexer -->|"FileSource"| st
+    indexer -->|"parse"| parse
+    indexer -->|"Embedder"| gwc
+    indexer -->|"ChunkIndex"| vec
+```
+
+## 6. Domain model
+
+The concepts, independent of how they are stored (the tables are in
+[database.md](database.md#relationships)). Names follow the Go domain packages.
+
+```mermaid
+classDiagram
+    direction LR
+    class User {
+        id
+        email
+        displayName
+    }
+    class Workspace {
+        id
+        name
+    }
+    class Membership {
+        role: Role
+        joinedAt
+    }
+    class Role {
+        <<enumeration>>
+        admin
+        staff
+        client
+        CanManageMembers()
+        CanViewMembers()
+        CanManageAISettings()
+    }
+    class Invitation {
+        email
+        role: Role
+        expiresAt
+        IsOpen(now)
+    }
+    class AISettings {
+        externalProviders[]
+    }
+    class Document {
+        title
+        filename
+        contentType
+        sizeBytes
+        visibility: Visibility
+        status: Status
+        index: IndexStatus
+        IsVisibleTo(role)
+        IsDownloadable()
+    }
+    class Visibility {
+        <<enumeration>>
+        internal
+        client_common
+    }
+    class Status {
+        <<enumeration>>
+        uploading
+        processing
+        ready
+        failed
+    }
+    class Conversation {
+        title
+        updatedAt
+    }
+    class Message {
+        role: user | assistant
+        content
+        grounded
+        hidden
+        sourceDocumentIDs[]
+    }
+    class Citation {
+        number
+        title
+        page
+        section
+        snippet
+    }
+    class Chunk {
+        index
+        text
+        page
+        heading
+    }
+
+    User "1" -- "*" Membership
+    Workspace "1" -- "*" Membership
+    Membership --> Role
+    Workspace "1" -- "*" Invitation
+    Workspace "1" -- "0..1" AISettings
+    Workspace "1" -- "*" Document
+    Document --> Visibility
+    Document --> Status
+    Document "1" -- "*" Chunk : indexed as (Qdrant)
+    Workspace "1" -- "*" Conversation
+    User "1" -- "*" Conversation : owns
+    Conversation "1" -- "*" Message
+    Message "1" -- "*" Citation
+    Citation --> Document : cites
+```
+
+Invariants worth knowing:
+
+- A workspace always has at least one admin.
+- A user has at most one role per workspace, and at most one open invitation per email per workspace.
+- A document is downloadable, searchable and citable only when `ready`; a client sees it only
+  when it is also `client_common`.
+- A conversation is visible to its owner only. An answer is `hidden` for a reader who cannot read
+  every document in its `sourceDocumentIDs` now.
+- A chunk belongs to exactly one embedding model's collection; chunks of two models are never mixed.
+
+## 7. Contracts between services
+
+| From → to | Contract | Defined in |
+|---|---|---|
+| Browser → Core API | REST + JSON, cookies, SSE for answers | [README endpoint table](../README.md#core-api-endpoints), [conventions](conventions.md#http-api) |
+| Core API → RAG server | gRPC `enclave.rag.v1.RagService` (`Ping`, `Answer` server stream) | [`proto/enclave/rag/v1/rag.proto`](../proto/enclave/rag/v1/rag.proto) (`make proto`) |
+| RAG → Gateway | OpenAI-format HTTP: `/v1/chat/completions`, `/v1/embeddings`, `/v1/models`; headers `Authorization`, `X-Enclave-Workspace-ID`, `X-Request-ID` | [ADR 0004](adr/0004-llm-gateway.md), [gateway flows](flows/gateway.md) |
+| Core API → ingestion worker | Redis Stream `rag:ingest`, one field `document_id` | [database.md › Redis](database.md#redis) |
+| Gateway → providers | OpenAI chat/embeddings wire format; Anthropic Messages API via SDK | `gateway/internal/llm/infra/{openai,anthropic}` |
+| Services → Postgres | Shared schema, one writer per table | [database.md](database.md#who-owns-which-table) |
