@@ -1,0 +1,16 @@
+# Architecture decision records
+
+One file per significant decision: the context, the decision, the alternatives rejected and the
+consequences ([Michael Nygard's format](https://cognitect.com/blog/2011/11/15/documenting-architecture-decisions)).
+A decision is never edited away: a new ADR supersedes it and both stay.
+
+| ADR | Decision | Status | Date |
+|---|---|---|---|
+| [0001](0001-go-code-structure.md) | Go layout: services with bounded contexts, layers `transport → app → domain ← infra`, shared `internal/platform` | accepted | 2026-10-11 |
+| [0002](0002-jwt-authentication.md) | Ed25519 JWT access tokens, rotating refresh tokens, Redis revocation list by login family | accepted | 2026-11-07 |
+| [0003](0003-document-storage.md) | Files in object storage via presigned URLs; background work through a transactional outbox | accepted | 2026-11-08 |
+| [0004](0004-llm-gateway.md) | A separate LLM Gateway: OpenAI format, aliases and routes, per-workspace provider policy, fallback only before output | accepted | 2026-11-22 |
+| [0005](0005-rag-and-qa.md) | RAG in Python: reconciling ingestion worker over a Redis Stream, Qdrant per model, Postgres re-check on retrieval | accepted | 2026-11-25 |
+| [0006](0006-sqlc-for-data-access.md) | Hand-written SQL with sqlc-generated typed Go code instead of an ORM | accepted | 2026-11-29 |
+
+New ADR: copy the shape of the latest one, take the next number, add a row here.

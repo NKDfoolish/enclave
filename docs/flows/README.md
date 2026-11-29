@@ -1,0 +1,125 @@
+# Runtime flows
+
+Every runtime flow of the system as a Mermaid `sequenceDiagram` that matches the code. One file
+per area; flows are numbered across all files so a number always means one flow. GitHub renders
+the diagrams; locally, any Markdown preview with Mermaid support works.
+
+The big picture (containers, how they interact) is in [docs/architecture.md](../architecture.md);
+the building blocks inside each service in [docs/components.md](../components.md). The data these flows read and write (every table, column, Redis key, Qdrant point and storage
+object) is described in [docs/database.md](../database.md).
+
+## Files
+
+| File | Area | Flows |
+|---|---|---|
+| [platform.md](platform.md) | Core API process: startup, middleware, web UI, health | 1–4 |
+| [identity.md](identity.md) | Accounts, login, JWT cookies, refresh, logout | 5–10 |
+| [workspaces.md](workspaces.md) | Workspaces, members, invitations, AI settings | 11–18 |
+| [documents.md](documents.md) | Document library: upload, check, list, download, share, delete | 19–26 |
+| [outbox.md](outbox.md) | Transactional outbox worker (background jobs of the Core API) | 27 |
+| [gateway.md](gateway.md) | LLM Gateway: routing, streaming, fallback, rate limit | 28–36 |
+| [indexing.md](indexing.md) | RAG ingestion: from a document change to vectors in Qdrant | 37–41 |
+| [chat.md](chat.md) | Conversations, asking a question, retrieval, access after the fact | 42–47 |
+
+## Every flow
+
+| # | Flow | Trigger | Entry point |
+|---|---|---|---|
+| 1 | [Core API startup and shutdown](platform.md#1-core-api-startup-and-shutdown) | process start, SIGTERM | `api/cmd/api/main.go` |
+| 2 | [Request pipeline](platform.md#2-request-pipeline) | every HTTP request | `internal/platform/httpserver/middleware.go` |
+| 3 | [Web UI and unknown routes](platform.md#3-web-ui-and-unknown-routes) | `GET /`, any unmatched path | `web/web.go`, `api/cmd/api/routes.go` |
+| 4 | [Health check and RAG ping](platform.md#4-health-check-and-rag-ping) | `GET /healthz`, `GET /v1/debug/rag-ping` | `api/internal/diagnostics` |
+| 5 | [Register](identity.md#5-register) | `POST /v1/auth/register` | `identity/app/service.go` `Register` |
+| 6 | [Login](identity.md#6-login) | `POST /v1/auth/login` | `identity/app/service.go` `Login` |
+| 7 | [Session on page load](identity.md#7-session-on-page-load) | UI start, `GET /v1/me` | `web/static/app.js` `start` |
+| 8 | [Authenticated request](identity.md#8-authenticated-request) | every `/v1` route behind auth | `identity/transport/http.go` `RequireAuth` |
+| 9 | [Refresh tokens](identity.md#9-refresh-tokens) | `POST /v1/auth/refresh` | `identity/app/service.go` `Refresh` |
+| 10 | [Logout](identity.md#10-logout) | `POST /v1/auth/logout` | `identity/app/service.go` `Logout` |
+| 11 | [Create workspace](workspaces.md#11-create-workspace) | `POST /v1/workspaces` | `workspace/app/service.go` `CreateWorkspace` |
+| 12 | [List and open workspaces](workspaces.md#12-list-and-open-workspaces) | `GET /v1/workspaces[/{ws}]` | `ListWorkspaces`, `GetWorkspace` |
+| 13 | [List members](workspaces.md#13-list-members) | `GET .../members` | `ListMembers` |
+| 14 | [Invite a member](workspaces.md#14-invite-a-member) | `POST .../invitations` | `Invite` |
+| 15 | [List and revoke invitations](workspaces.md#15-list-and-revoke-invitations) | `GET`, `DELETE .../invitations` | `ListInvitations`, `RevokeInvitation` |
+| 16 | [Accept an invitation](workspaces.md#16-accept-an-invitation) | `POST /v1/invitations/accept` | `AcceptInvitation` |
+| 17 | [Change role or remove a member](workspaces.md#17-change-role-or-remove-a-member) | `PATCH`, `DELETE .../members/{user}` | `ChangeRole`, `RemoveMember` |
+| 18 | [View and change AI settings](workspaces.md#18-view-and-change-ai-settings) | `GET`, `PUT .../ai-settings` | `workspace/app/ai.go` |
+| 19 | [Upload a document](documents.md#19-upload-a-document) | `POST .../documents`, `.../complete` | `CreateUpload`, `CompleteUpload` |
+| 20 | [Content check](documents.md#20-content-check-background) | outbox job `document.validate_upload` | `document/app/jobs.go` `ValidateUpload` |
+| 21 | [List documents](documents.md#21-list-documents) | `GET .../documents` | `document/app/service.go` `List` |
+| 22 | [View one document](documents.md#22-view-one-document) | `GET .../documents/{doc}` | `Get` |
+| 23 | [Download a document](documents.md#23-download-a-document) | `GET .../documents/{doc}/download` | `DownloadURL` |
+| 24 | [Rename, share and unshare](documents.md#24-rename-share-and-unshare) | `PATCH .../documents/{doc}` | `Update` |
+| 25 | [Delete a document](documents.md#25-delete-a-document) | `DELETE .../documents/{doc}` | `Delete` |
+| 26 | [Abandoned upload sweep](documents.md#26-abandoned-upload-sweep) | ticker, every 10 min | `CleanupAbandonedUploads` |
+| 27 | [Outbox worker](outbox.md#27-outbox-worker) | poll loop, every second | `internal/platform/outbox/outbox.go` |
+| 28 | [Gateway startup](gateway.md#28-gateway-startup) | process start | `gateway/cmd/gateway/main.go` |
+| 29 | [Streamed chat completion](gateway.md#29-streamed-chat-completion) | `POST /v1/chat/completions` (stream) | `gateway/internal/llm/app/service.go` `Chat` |
+| 30 | [Non-streamed chat completion](gateway.md#30-non-streamed-chat-completion) | `POST /v1/chat/completions` | `transport/http.go` `collectOutput` |
+| 31 | [Fallback before output](gateway.md#31-fallback-before-output) | provider error before the first token | `chatAttempt` |
+| 32 | [Failure after output began](gateway.md#32-failure-after-output-began) | stream cut mid-answer | `chatAttempt` |
+| 33 | [Caller cancels](gateway.md#33-caller-cancels) | caller closes the connection | request context |
+| 34 | [Embeddings](gateway.md#34-embeddings) | `POST /v1/embeddings` | `Embed` |
+| 35 | [List models](gateway.md#35-list-models) | `GET /v1/models` | `transport/http.go` `models` |
+| 36 | [Rate limit](gateway.md#36-rate-limit) | every chat or embedding call | `infra/ratelimit.go` |
+| 37 | [RAG processes start and stop](indexing.md#37-rag-processes-start-and-stop) | `make run-rag`, `make run-rag-worker` | `rag/src/rag/main.py`, `worker.py` |
+| 38 | [Document change reaches the index](indexing.md#38-document-change-reaches-the-index) | outbox job `document.sync_search_index` | `document/app/jobs.go` `SyncSearchIndex` |
+| 39 | [Indexing a document](indexing.md#39-indexing-a-document) | message on `rag:ingest` | `rag/app/indexing.py` `Indexer.sync` |
+| 40 | [Worker failures and retries](indexing.md#40-worker-failures-and-retries) | handler error, crash | `rag/worker.py` `handle` |
+| 41 | [Re-index every document](indexing.md#41-re-index-every-document) | `make rag-reindex` | `rag/src/rag/reindex.py` |
+| 42 | [Start, list and delete conversations](chat.md#42-start-list-and-delete-conversations) | `POST`, `GET`, `DELETE .../conversations` | `chat/app/service.go` |
+| 43 | [Open a conversation](chat.md#43-open-a-conversation) | `GET .../conversations/{id}` | `GetConversation` |
+| 44 | [Ask a question](chat.md#44-ask-a-question) | `POST .../conversations/{id}/messages` | `Ask` |
+| 45 | [Retrieval and access check](chat.md#45-retrieval-and-access-check) | inside flow 44 | `rag/app/answering.py` `Answerer.retrieve` |
+| 46 | [Earlier answers after access is lost](chat.md#46-earlier-answers-after-access-is-lost) | unshare, role change | `chat/domain` `HideUnreadable` |
+| 47 | [Q&A evaluation](chat.md#47-qa-evaluation) | `make rag-eval` | `rag/eval/run.py` |
+
+## Components
+
+```mermaid
+flowchart LR
+    Browser["Browser<br/>web UI"]
+    subgraph API["Core API (Go)"]
+        HTTP["HTTP handlers<br/>+ middleware"]
+        Worker["Outbox worker<br/>+ upload sweep<br/>(goroutines)"]
+    end
+    RAG["RAG server<br/>(Python, gRPC)"]
+    Ingest["RAG ingestion worker<br/>(Python)"]
+    GW["LLM Gateway (Go)<br/>OpenAI-format API"]
+    PG[("Postgres<br/>users, workspaces, documents,<br/>outbox, AI settings, LLM usage,<br/>search index state, conversations")]
+    Redis[("Redis<br/>token revocation list,<br/>gateway rate limits,<br/>ingestion stream")]
+    Qdrant[("Qdrant<br/>chunk vectors")]
+    S3[("Object storage<br/>RustFS / Amazon S3")]
+    Local["Local models<br/>Ollama"]
+    External["External providers<br/>NVIDIA NIM, Anthropic"]
+
+    Browser -->|"JSON over HTTPS + cookies"| HTTP
+    Browser -->|"presigned PUT / GET"| S3
+    HTTP --> PG
+    HTTP --> Redis
+    HTTP -->|"HEAD, presign"| S3
+    HTTP -->|"gRPC"| RAG
+    Worker --> PG
+    Worker -->|"read, delete"| S3
+    Worker -->|"XADD rag:ingest"| Redis
+    Redis -->|"XREADGROUP"| Ingest
+    Ingest -->|"read document, record index state"| PG
+    Ingest -->|"read file"| S3
+    Ingest -->|"embed passages"| GW
+    Ingest -->|"upsert, delete"| Qdrant
+    RAG -->|"embed question, stream answer"| GW
+    RAG -->|"search"| Qdrant
+    RAG -->|"access re-check"| PG
+    GW -->|"AI settings, usage"| PG
+    GW -->|"rate limit"| Redis
+    GW --> Local
+    GW -->|"only if the workspace allows"| External
+```
+
+## Adding or changing a flow
+
+- Put it in the file of its area, with the next free number (never reuse or renumber one).
+- Heading `### N. Name`, then one or two sentences naming the code (`path` and function), then
+  the diagram. Use `autonumber`, short participant aliases, and `alt` for every error branch the
+  handler returns.
+- Add a row to the table above, and update [docs/database.md](../database.md) if the flow adds
+  or changes stored data.

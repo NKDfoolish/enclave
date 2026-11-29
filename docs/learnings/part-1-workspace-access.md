@@ -2,7 +2,7 @@
 
 Branch: `part-1-workspace-access`.
 
-Flow diagrams for this part: [docs/flows.md](../flows.md) sections 4–12.
+Flow diagrams for this part: [identity](../flows/identity.md) (flows 5–10) and [workspaces](../flows/workspaces.md) (flows 11–17). Tables: [docs/database.md](../database.md).
 
 The plan's "Done when" criteria:
 
