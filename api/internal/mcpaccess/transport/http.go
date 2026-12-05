@@ -307,9 +307,13 @@ func pathID(w http.ResponseWriter, r *http.Request, name string) (uuid.UUID, boo
 
 // writeError maps MCP access errors to HTTP responses. Unexpected errors are logged once here.
 func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	var rateLimited *domain.RateLimitedError
 	switch {
 	case r.Context().Err() != nil:
 		return // the caller left
+	case errors.As(err, &rateLimited):
+		w.Header().Set("Retry-After", strconv.Itoa(domain.RetrySeconds(rateLimited.RetryAfter)))
+		httpserver.WriteError(w, r, http.StatusTooManyRequests, "rate_limited", rateLimited.Error())
 	case errors.Is(err, domain.ErrInvalidToken):
 		w.Header().Set("WWW-Authenticate", `Bearer realm="enclave-mcp", error="invalid_token"`)
 		httpserver.WriteError(w, r, http.StatusUnauthorized, "invalid_token", domain.ErrInvalidToken.Error())

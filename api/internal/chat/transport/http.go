@@ -4,7 +4,8 @@
 //	event: sources   {"sources": [{number, document_id, title, page, section, snippet}]}
 //	event: delta     {"text": "..."}            (many)
 //	event: done      {"message": {...}}         the stored answer with its citations
-//	event: error     {"error": {"code", "message"}}  if the answer fails after it started
+//	event: error     {"error": {"code", "message"[, "retry_after_s"]}}  if the answer fails
+//	                 after it started; retry_after_s comes with code "rate_limited"
 package transport
 
 import (
@@ -14,6 +15,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -200,8 +202,14 @@ func (h *Handler) ask(w http.ResponseWriter, r *http.Request) {
 		// The browser left; nobody is reading.
 	default:
 		code, message := errorCode(err)
-		h.logError(r, err)
-		_ = out.event("error", map[string]any{"error": map[string]string{"code": code, "message": message}})
+		if code != "rate_limited" {
+			h.logError(r, err)
+		}
+		body := map[string]any{"code": code, "message": message}
+		if wait, ok := retryAfter(err); ok {
+			body["retry_after_s"] = wait
+		}
+		_ = out.event("error", map[string]any{"error": body})
 	}
 }
 
@@ -244,7 +252,10 @@ func (o *sseOutput) event(name string, data any) error {
 
 // errorCode maps errors to a stable code and a message safe to show.
 func errorCode(err error) (code, message string) {
+	var rateLimited *domain.RateLimitedError
 	switch {
+	case errors.As(err, &rateLimited):
+		return "rate_limited", rateLimited.Error()
 	case errors.Is(err, domain.ErrNotFound):
 		return "not_found", "not found"
 	case errors.Is(err, domain.ErrInvalidQuestion):
@@ -268,13 +279,26 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		"not_found":          http.StatusNotFound,
 		"invalid_question":   http.StatusBadRequest,
 		"no_model_allowed":   http.StatusConflict,
+		"rate_limited":       http.StatusTooManyRequests,
 		"answer_unavailable": http.StatusServiceUnavailable,
 		"internal_error":     http.StatusInternalServerError,
 	}[code]
 	if status >= http.StatusInternalServerError {
 		h.logError(r, err)
 	}
+	if wait, ok := retryAfter(err); ok {
+		w.Header().Set("Retry-After", strconv.Itoa(wait))
+	}
 	httpserver.WriteError(w, r, status, code, message)
+}
+
+// retryAfter returns the whole seconds a rate-limited caller should wait, if err is one.
+func retryAfter(err error) (int, bool) {
+	var rateLimited *domain.RateLimitedError
+	if !errors.As(err, &rateLimited) {
+		return 0, false
+	}
+	return domain.RetrySeconds(rateLimited.RetryAfter), true
 }
 
 // logError logs an unexpected error once, with the request ID.

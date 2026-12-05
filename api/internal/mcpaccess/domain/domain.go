@@ -10,6 +10,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -114,6 +115,32 @@ var (
 	// ErrToolUnavailable is returned when the RAG service cannot serve a tool call.
 	ErrToolUnavailable = errors.New("document tools are unavailable, try again later")
 )
+
+// RateLimitedError is returned when the workspace has used up its share of model calls for
+// now (a search embeds the query through the LLM Gateway, which limits each workspace).
+// Calling again after RetryAfter may succeed.
+type RateLimitedError struct {
+	RetryAfter time.Duration
+}
+
+// Error says how long to wait, in whole seconds. MCP clients show it to the model, and the
+// agent recognises "rate limit" in it as a pause rather than a refusal.
+func (e *RateLimitedError) Error() string {
+	return "the workspace rate limit was reached; try again in " + inSeconds(e.RetryAfter)
+}
+
+// RetrySeconds rounds a wait up to whole seconds, at least one, as Retry-After expects.
+func RetrySeconds(wait time.Duration) int {
+	return max(1, int(math.Ceil(wait.Seconds())))
+}
+
+// inSeconds words a wait as "1 second" or "N seconds", rounded up as RetrySeconds does.
+func inSeconds(wait time.Duration) string {
+	if seconds := RetrySeconds(wait); seconds != 1 {
+		return fmt.Sprintf("%d seconds", seconds)
+	}
+	return "1 second"
+}
 
 // CleanName trims name and checks it is 1 to 100 characters.
 func CleanName(name string) (string, error) {

@@ -3,12 +3,14 @@ import threading
 import grpc
 import pytest
 from enclave.rag.v1 import rag_pb2, rag_pb2_grpc
+from google.rpc import error_details_pb2
+from grpc_status import rpc_status
 
 from rag.app.answering import AnswerDone, AnswerText, Found, InvalidQuestionError, SourcesFound
 from rag.app.library import DocumentText, DocumentUnavailableError, InvalidRequestError
 from rag.domain.answer import Passage, Source
 from rag.domain.chunks import Section
-from rag.domain.documents import GatewayError
+from rag.domain.documents import GatewayError, RateLimitedError
 from rag.transport.grpc_server import build_server
 
 AUTH = (("authorization", "Bearer test-secret"),)
@@ -112,6 +114,34 @@ def test_errors_map_to_status_codes(serve, error, code):
         list(serve(FakeAnswerer(error=error)).Answer(ask(), metadata=AUTH, timeout=5))
 
     assert raised.value.code() == code
+
+
+def retry_delay_s(error: grpc.RpcError) -> int:
+    status = rpc_status.from_call(error)
+    [detail] = status.details
+    info = error_details_pb2.RetryInfo()
+    assert detail.Unpack(info)
+    return info.retry_delay.seconds
+
+
+def test_rate_limited_answer_is_resource_exhausted_with_retry_delay(serve):
+    error = RateLimitedError("chat: gateway answered 429 rate_limited", retry_after_s=7)
+
+    with pytest.raises(grpc.RpcError) as raised:
+        list(serve(FakeAnswerer(error=error)).Answer(ask(), metadata=AUTH, timeout=5))
+
+    assert raised.value.code() == grpc.StatusCode.RESOURCE_EXHAUSTED
+    assert retry_delay_s(raised.value) == 7
+
+
+def test_rate_limited_search_is_resource_exhausted_with_retry_delay(serve):
+    stub = serve(library=FakeLibrary(RateLimitedError("embed: 429", retry_after_s=3)))
+
+    with pytest.raises(grpc.RpcError) as raised:
+        stub.Search(search_request(), metadata=AUTH)
+
+    assert raised.value.code() == grpc.StatusCode.RESOURCE_EXHAUSTED
+    assert retry_delay_s(raised.value) == 3
 
 
 def test_cancelling_the_call_stops_the_answer(serve):

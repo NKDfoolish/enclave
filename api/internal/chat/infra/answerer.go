@@ -88,6 +88,9 @@ func classify(err error) error {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return err
 	}
+	if wait, ok := ragclient.RetryDelay(err); ok {
+		return fmt.Errorf("%w: %w", &domain.RateLimitedError{RetryAfter: wait}, err)
+	}
 	switch status.Code(err) {
 	case codes.InvalidArgument:
 		return fmt.Errorf("%w: %w", domain.ErrInvalidQuestion, err)

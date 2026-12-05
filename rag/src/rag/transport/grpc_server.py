@@ -6,6 +6,9 @@ from concurrent import futures
 
 import grpc
 from enclave.rag.v1 import rag_pb2, rag_pb2_grpc
+from google.protobuf import any_pb2
+from google.rpc import code_pb2, error_details_pb2, status_pb2
+from grpc_status import rpc_status
 
 from rag.app.answering import (
     Answerer,
@@ -22,7 +25,7 @@ from rag.app.library import (
     TextRequest,
 )
 from rag.domain.answer import Turn
-from rag.domain.documents import GatewayError, ParseError
+from rag.domain.documents import GatewayError, ParseError, RateLimitedError
 
 SERVICE_NAME = "rag"
 
@@ -77,7 +80,7 @@ class RagService(rag_pb2_grpc.RagServiceServicer):
             # Not retryable means a setting blocks the call (e.g. the workspace allows no
             # provider for the model): the Core API reports it instead of retrying.
             log.warning("answer %s: %s", request.request_id, exc)
-            context.abort(_gateway_status(exc), str(exc))
+            _abort_for_gateway(context, exc)
         finally:
             events.close()
 
@@ -97,7 +100,7 @@ class RagService(rag_pb2_grpc.RagServiceServicer):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
         except GatewayError as exc:
             log.warning("search %s: %s", request.request_id, exc)
-            context.abort(_gateway_status(exc), str(exc))
+            _abort_for_gateway(context, exc)
         return rag_pb2.SearchResponse(
             passages=[
                 rag_pb2.Passage(
@@ -139,9 +142,30 @@ class RagService(rag_pb2_grpc.RagServiceServicer):
         )
 
 
-def _gateway_status(exc: GatewayError) -> grpc.StatusCode:
-    """Map a gateway failure to UNAVAILABLE (retry later) or FAILED_PRECONDITION (a setting)."""
-    return grpc.StatusCode.UNAVAILABLE if exc.retryable else grpc.StatusCode.FAILED_PRECONDITION
+def _abort_for_gateway(context: grpc.ServicerContext, exc: GatewayError) -> None:
+    """End the call with the status that tells the Core API what to do about a gateway failure.
+
+    RESOURCE_EXHAUSTED carries a google.rpc.RetryInfo detail with the wait the gateway asked
+    for; UNAVAILABLE means retry later; FAILED_PRECONDITION means a setting blocks the call.
+    """
+    if isinstance(exc, RateLimitedError):
+        retry_info = error_details_pb2.RetryInfo()
+        retry_info.retry_delay.FromSeconds(exc.retry_after_s)
+        detail = any_pb2.Any()
+        detail.Pack(retry_info)
+        context.abort_with_status(
+            rpc_status.to_status(
+                status_pb2.Status(
+                    code=code_pb2.RESOURCE_EXHAUSTED,
+                    message="workspace rate limit exceeded",
+                    details=[detail],
+                )
+            )
+        )
+    elif exc.retryable:
+        context.abort(grpc.StatusCode.UNAVAILABLE, str(exc))
+    else:
+        context.abort(grpc.StatusCode.FAILED_PRECONDITION, str(exc))
 
 
 def _to_proto(event) -> rag_pb2.AnswerResponse:

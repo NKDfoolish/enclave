@@ -14,7 +14,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp_types import Implementation
 
 from agent.domain.actions import DraftArgs
-from agent.domain.run import RunFailedError, TransientError
+from agent.domain.run import RateLimitedError, RunFailedError, TransientError
 
 _CLIENT_INFO = Implementation(name="enclave-agent", version="0.7.0")
 
@@ -54,8 +54,9 @@ class McpTools:
     async def _call(self, tool: str, arguments: dict) -> dict:
         """Call one tool and return its structured result.
 
-        Raises RunFailedError when access is gone (401/403) or the tool refuses the call, and
-        TransientError when the server or something behind it is unreachable.
+        Raises RunFailedError when access is gone (401/403) or the tool refuses the call,
+        RateLimitedError when the workspace hit the rate limit, and TransientError when the
+        server or something behind it is unreachable.
         """
         statuses: list[int] = []
 
@@ -85,6 +86,10 @@ class McpTools:
 
         if result.is_error:
             message = " ".join(getattr(c, "text", "") for c in result.content).strip()
+            # The MCP server passes the Core API's message on as the tool's text; these words
+            # are how the Core API words a pause (api/internal/mcpaccess/domain).
+            if "rate limit" in message:
+                raise RateLimitedError(f"{tool}: {message}")
             if "unavailable" in message:
                 raise TransientError(f"{tool}: {message}")
             raise RunFailedError(f"{tool}: {message or 'the tool refused the call'}")

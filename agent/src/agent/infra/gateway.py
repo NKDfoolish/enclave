@@ -8,7 +8,7 @@ task's budget.
 import openai
 
 from agent.app.graph import Completion
-from agent.domain.run import RunFailedError, TransientError
+from agent.domain.run import RateLimitedError, RunFailedError, TransientError
 
 WORKSPACE_HEADER = "X-Enclave-Workspace-ID"
 REQUEST_ID_HEADER = "X-Request-ID"
@@ -35,7 +35,11 @@ class Gateway:
     async def complete(
         self, messages: list[dict], workspace_id: str, request_id: str
     ) -> Completion:
-        """Return the model's reply and its cost; raise RunFailedError or TransientError."""
+        """Return the model's reply and its cost.
+
+        Raises RunFailedError when the call is refused, RateLimitedError when the workspace hit
+        the gateway's rate limit, and TransientError when the gateway or the model is down.
+        """
         headers = {WORKSPACE_HEADER: workspace_id}
         if request_id:
             headers[REQUEST_ID_HEADER] = request_id
@@ -47,6 +51,8 @@ class Gateway:
                 extra_headers=headers,
             )
         except openai.APIStatusError as exc:
+            if exc.status_code == 429:
+                raise RateLimitedError("the workspace rate limit was reached") from exc
             if exc.status_code in _PERMANENT_STATUSES:
                 raise RunFailedError(f"the model call was refused ({exc.status_code})") from exc
             raise TransientError(f"the model is unavailable ({exc.status_code})") from exc

@@ -707,22 +707,41 @@ async function ask(question) {
   messages.append(answer);
 
   let started = false;
-  await streamAnswer(conversationsPath(`/${currentConversation}/messages`), question, (name, data) => {
-    if (name === "delta") {
-      if (!started) {
-        text.textContent = "";
-        text.className = "";
-        started = true;
+  try {
+    await streamAnswer(conversationsPath(`/${currentConversation}/messages`), question, (name, data) => {
+      if (name === "delta") {
+        if (!started) {
+          text.textContent = "";
+          text.className = "";
+          started = true;
+        }
+        text.textContent += data.text;
+      } else if (name === "done") {
+        answer.replaceWith(messageNode(data.message));
+      } else if (name === "error") {
+        showAnswerFailure(text, data.error.message, question);
       }
-      text.textContent += data.text;
-    } else if (name === "done") {
-      answer.replaceWith(messageNode(data.message));
-    } else if (name === "error") {
-      text.textContent = data.error.message;
-      text.className = "muted";
+    });
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status === 401) {
+      throw error;
     }
-  });
+    // A refused question (rate limit, no model allowed, RAG down) is shown where the answer
+    // would have been, with the API's message, which says how long to wait when that helps.
+    showAnswerFailure(text, error.message, question);
+  }
   await loadConversations();
+}
+
+// showAnswerFailure replaces the answer with why it failed and puts the question back in the
+// box, so asking again is one click.
+function showAnswerFailure(text, message, question) {
+  text.textContent = message;
+  text.className = "error-text";
+  const input = $("ask-form").elements.question;
+  if (!input.value) {
+    input.value = question;
+  }
 }
 
 async function streamAnswer(path, question, onEvent) {

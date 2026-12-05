@@ -6,9 +6,10 @@ limit, and records the cost; this client only names the alias and the workspace.
 
 from collections.abc import Iterator
 
+import httpx
 import openai
 
-from rag.domain.documents import GatewayError
+from rag.domain.documents import GatewayError, RateLimitedError
 
 WORKSPACE_HEADER = "X-Enclave-Workspace-ID"
 REQUEST_ID_HEADER = "X-Request-ID"
@@ -18,6 +19,8 @@ EMBED_BATCH = 32
 
 # Statuses that blame the request or the configuration: retrying gives the same answer.
 _PERMANENT_STATUSES = {400, 401, 403, 404, 413, 422}
+# The gateway always sends Retry-After with a 429; this covers a missing or unreadable one.
+_DEFAULT_RETRY_AFTER_S = 1
 
 
 class Gateway:
@@ -97,13 +100,21 @@ def _headers(workspace_id: str, request_id: str) -> dict[str, str]:
 
 
 def _status_error(operation: str, exc: openai.APIStatusError) -> GatewayError:
+    """Convert an HTTP error from the gateway into a GatewayError (RateLimitedError for 429)."""
     # The gateway's error body is {"error": {"code": ...}}; the client may hand over either the
     # whole body or just the inner object.
-    """Convert an HTTP error from the gateway into a GatewayError."""
     body = exc.body if isinstance(exc.body, dict) else {}
     inner = body.get("error")
     code = str(inner.get("code", "")) if isinstance(inner, dict) else str(body.get("code", ""))
-    return GatewayError(
-        f"{operation}: gateway answered {exc.status_code} {code}".strip(),
-        retryable=exc.status_code not in _PERMANENT_STATUSES,
-    )
+    message = f"{operation}: gateway answered {exc.status_code} {code}".strip()
+    if exc.status_code == 429:
+        return RateLimitedError(message, retry_after_s=_retry_after_s(exc.response))
+    return GatewayError(message, retryable=exc.status_code not in _PERMANENT_STATUSES)
+
+
+def _retry_after_s(response: httpx.Response) -> int:
+    """Return the whole seconds in the Retry-After header, at least one."""
+    try:
+        return max(1, int(response.headers.get("Retry-After", "")))
+    except ValueError:
+        return _DEFAULT_RETRY_AFTER_S

@@ -11,6 +11,11 @@ class RagServiceStub(object):
     The Core API calls it after checking the user's membership; it passes the workspace and the
     document visibilities the user may read. The RAG service never decides access by itself: it
     filters by these values and re-checks every retrieved document against Postgres.
+
+    Failures are gRPC status codes: INVALID_ARGUMENT (a bad request), NOT_FOUND (DocumentText),
+    FAILED_PRECONDITION (a workspace setting blocks the model call, or a file cannot be read),
+    RESOURCE_EXHAUSTED (the workspace hit the LLM Gateway's rate limit; a google.rpc.RetryInfo
+    detail says how long to wait) and UNAVAILABLE (try again later).
     """
 
     def __init__(self, channel):
@@ -47,6 +52,11 @@ class RagServiceServicer(object):
     The Core API calls it after checking the user's membership; it passes the workspace and the
     document visibilities the user may read. The RAG service never decides access by itself: it
     filters by these values and re-checks every retrieved document against Postgres.
+
+    Failures are gRPC status codes: INVALID_ARGUMENT (a bad request), NOT_FOUND (DocumentText),
+    FAILED_PRECONDITION (a workspace setting blocks the model call, or a file cannot be read),
+    RESOURCE_EXHAUSTED (the workspace hit the LLM Gateway's rate limit; a google.rpc.RetryInfo
+    detail says how long to wait) and UNAVAILABLE (try again later).
     """
 
     def Ping(self, request, context):
@@ -119,6 +129,11 @@ class RagService(object):
     The Core API calls it after checking the user's membership; it passes the workspace and the
     document visibilities the user may read. The RAG service never decides access by itself: it
     filters by these values and re-checks every retrieved document against Postgres.
+
+    Failures are gRPC status codes: INVALID_ARGUMENT (a bad request), NOT_FOUND (DocumentText),
+    FAILED_PRECONDITION (a workspace setting blocks the model call, or a file cannot be read),
+    RESOURCE_EXHAUSTED (the workspace hit the LLM Gateway's rate limit; a google.rpc.RetryInfo
+    detail says how long to wait) and UNAVAILABLE (try again later).
     """
 
     @staticmethod

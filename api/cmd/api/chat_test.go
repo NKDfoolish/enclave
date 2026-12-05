@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -317,6 +318,48 @@ func TestConversations(t *testing.T) {
 		}
 		if messages := client.conversation(workspaceID, conversationID); len(messages) != 1 {
 			t.Fatalf("messages = %v; a half answer is not stored", messages)
+		}
+	})
+
+	t.Run("rate limit before the answer starts is 429 with Retry-After", func(t *testing.T) {
+		env.answerer.script(nil, 0, &chatdomain.RateLimitedError{RetryAfter: 6500 * time.Millisecond})
+		conversationID := client.startConversation(workspaceID)
+		payload, _ := json.Marshal(map[string]string{"content": "Refunds?"})
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost,
+			env.server.URL+conversationPath(workspaceID, conversationID)+"/messages", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := client.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var body map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+
+		if resp.StatusCode != http.StatusTooManyRequests || errorCode(body) != "rate_limited" {
+			t.Fatalf("status %d body %v", resp.StatusCode, body)
+		}
+		if got := resp.Header.Get("Retry-After"); got != "7" {
+			t.Fatalf("Retry-After = %q, want 7 (6.5 s rounded up)", got)
+		}
+		if message := body["error"].(map[string]any)["message"].(string); !strings.Contains(message, "try again in 7 seconds") {
+			t.Fatalf("message %q does not say how long to wait", message)
+		}
+	})
+
+	t.Run("rate limit after the answer started ends the stream with retry_after_s", func(t *testing.T) {
+		env.answerer.script(citing(documentID), 2, &chatdomain.RateLimitedError{RetryAfter: 3 * time.Second})
+		conversationID := client.startConversation(workspaceID)
+
+		status, events, _ := client.ask(workspaceID, conversationID, "Refunds?")
+
+		if status != http.StatusOK || strings.Join(eventNames(events), ",") != "sources,delta,error" {
+			t.Fatalf("status %d events %v", status, eventNames(events))
+		}
+		failure := events[len(events)-1].data["error"].(map[string]any)
+		if failure["code"] != "rate_limited" || failure["retry_after_s"] != float64(3) {
+			t.Fatalf("error event = %v", failure)
 		}
 	})
 

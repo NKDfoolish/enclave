@@ -17,6 +17,7 @@ A conversation belongs to one user and is invisible to everyone else, admins inc
 - [45. Retrieval and access check](#45-retrieval-and-access-check)
 - [46. Earlier answers after access is lost](#46-earlier-answers-after-access-is-lost)
 - [47. Q&A evaluation](#47-qa-evaluation)
+- [63. A rate limit reaches the caller](#63-a-rate-limit-reaches-the-caller)
 
 ---
 
@@ -107,9 +108,9 @@ sequenceDiagram
     API->>PG: INSERT answer (citations = cited sources, grounded = cites any,<br/>source_document_ids = sources + documents behind the history) — even if the browser just left
     API-->>B: event: done {message}
     alt RAG or gateway fails before the stream started
-        API-->>B: JSON error — 409 no_model_allowed (workspace allows no provider) or 503 answer_unavailable
+        API-->>B: JSON error — 409 no_model_allowed (workspace allows no provider), 429 rate_limited<br/>+ Retry-After (flow 63) or 503 answer_unavailable
     else fails after events were sent
-        API-->>B: event: error {code} — only the question is stored
+        API-->>B: event: error {code[, retry_after_s]} — only the question is stored
     else browser closes mid-answer
         B--xAPI: connection closed
         API->>RAG: cancel gRPC call
@@ -197,4 +198,47 @@ sequenceDiagram
         E->>GW: Ragas scores answer relevancy and faithfulness with chat-judge (non-streamed, flow 30) and embed-local (flow 34)
     end
     E->>E: write results JSON, print the summary
+```
+
+---
+
+### 63. A rate limit reaches the caller
+
+`rag/src/rag/infra/gateway.py` (`RateLimitedError`), `rag/src/rag/transport/grpc_server.py`
+(`_abort_for_gateway`), `api/internal/ragclient` (`RetryDelay`), `api/internal/chat/infra`
+and `api/internal/mcpaccess/infra` (`classify`), both contexts' `transport`,
+`web/static/app.js` (`showAnswerFailure`), `agent/src/agent/app/graph.py` (`RATE_LIMIT_RETRY`).
+The gateway's per-workspace limit (flow 36) keeps its wait all the way to the caller instead
+of becoming "unavailable". Decision: [ADR 0010](../adr/0010-rate-limit-errors.md).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser / MCP server
+    participant API as Core API
+    participant RAG as RAG server
+    participant GW as LLM Gateway
+    participant A as Agent
+
+    B->>API: ask (flow 44) or MCP search (flow 53)
+    API->>RAG: gRPC Answer / Search
+    RAG->>GW: POST /v1/embeddings or /v1/chat/completions
+    GW-->>RAG: 429 rate_limited + Retry-After: 4 (flow 36)
+    RAG->>RAG: RateLimitedError(retry_after_s=4)
+    RAG-->>API: status RESOURCE_EXHAUSTED + google.rpc.RetryInfo{retry_delay: 4s}
+    API->>API: ragclient.RetryDelay → RateLimitedError{RetryAfter: 4s} (not logged as an error)
+    alt nothing streamed yet
+        API-->>B: 429 rate_limited + Retry-After: 4<br/>"… try again in 4 seconds"
+    else chat stream already started
+        API-->>B: event: error {code: rate_limited, retry_after_s: 4}
+    end
+    Note over B: Web UI: the message replaces the answer and the question goes back in the box.<br/>MCP server: a tool error with the same message, for the client's model.
+    opt the caller is the agent (through the MCP server, or its own gateway call)
+        A->>A: RateLimitedError: LangGraph RetryPolicy runs the step again after ~2, 4, 8 s
+        alt the limit cleared
+            A->>A: the step completes, the run goes on
+        else still limited after 4 attempts
+            A->>A: run interrupted, resumable (flow 60)
+        end
+    end
 ```

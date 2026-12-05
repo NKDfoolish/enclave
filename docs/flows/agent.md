@@ -72,7 +72,9 @@ sequenceDiagram
 `agent/src/agent/app/graph.py` (`build_graph`, `_Agent`), `agent/src/agent/infra/mcp_tools.py`,
 `agent/src/agent/infra/gateway.py`. Each step is checkpointed before the next starts
 (`durability="sync"`). A `RunFailedError` (limit reached, access revoked, nothing found) ends the
-run as `failed`; a `TransientError` stops it as `interrupted` (flow 60).
+run as `failed`; a `TransientError` stops it as `interrupted` (flow 60). A `RateLimitedError` (the
+gateway's per-workspace limit, from a model call or a tool) first runs the step again after about
+2, 4 and 8 seconds (LangGraph `RetryPolicy`, flow 63), and only then interrupts the run.
 
 ```mermaid
 sequenceDiagram
@@ -85,7 +87,7 @@ sequenceDiagram
     participant GW as LLM Gateway
 
     R->>G: ainvoke(initial state, thread = task, context = {task, tools(token)})
-    G->>G: plan: count step; model call allowed? (calls, cost)
+    G->>G: plan: count step — model call allowed? (calls, cost)
     G->>GW: chat-fast, X-Enclave-Workspace-ID
     GW-->>G: {"queries": [...]} + X-Enclave-Cost-Microusd
     G->>CP: checkpoint (queries, usage)
@@ -276,7 +278,7 @@ sequenceDiagram
     T->>PG: UPDATE mcp_tokens SET revoked_at WHERE task_id
     Note over T: From now on every MCP call of this run gets 401,<br/>and save_draft also checks cancelled_at.
     S->>AG: POST /runs/{task}/cancel
-    AG->>AG: cancel the background run (best effort; the agent may be down)
+    AG->>AG: cancel the background run (best effort — the agent may be down)
     S-->>M: 204
     Note over S: GET .../agent/tasks/{task} now always shows cancelled.
 ```
@@ -293,8 +295,8 @@ sequenceDiagram
     participant API as Core API
     participant AG as Agent service (with MCP, gateway, RAG)
 
-    E->>API: register admin, staff, client; create workspace; invite
-    E->>API: upload the five sample policies; share four with clients
+    E->>API: register admin, staff and client, create a workspace, invite
+    E->>API: upload the five sample policies — share four with clients
     E->>API: poll until every document is indexed
     loop each case
         E->>API: POST .../agent/tasks {goal} as the case's role

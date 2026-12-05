@@ -8,9 +8,12 @@ import (
 	"io"
 	"time"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	ragv1 "enclave/gen/go/enclave/rag/v1"
 )
@@ -105,6 +108,22 @@ func (c *Client) Search(ctx context.Context, req *ragv1.SearchRequest) (*ragv1.S
 		return nil, fmt.Errorf("rag search: %w", err)
 	}
 	return resp, nil
+}
+
+// RetryDelay reports whether err is the RAG service's RESOURCE_EXHAUSTED status (the
+// workspace hit the gateway's rate limit), and how long the RAG service said to wait, from
+// the google.rpc.RetryInfo detail it attaches. A missing detail means one second.
+func RetryDelay(err error) (time.Duration, bool) {
+	st, ok := status.FromError(err)
+	if !ok || st.Code() != codes.ResourceExhausted {
+		return 0, false
+	}
+	for _, detail := range st.Details() {
+		if info, ok := detail.(*errdetails.RetryInfo); ok && info.GetRetryDelay() != nil {
+			return max(info.GetRetryDelay().AsDuration(), time.Second), true
+		}
+	}
+	return time.Second, true
 }
 
 // DocumentText returns the extracted text of the document in req.

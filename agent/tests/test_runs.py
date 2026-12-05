@@ -2,15 +2,20 @@ import asyncio
 
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import RetryPolicy
 
 from agent.app.graph import Completion, build_graph
 from agent.app.runs import RunConflictError, Runs
 from agent.domain.actions import ACTION_SAVE_DRAFT, DraftArgs, args_hash
-from agent.domain.run import Limits, RunFailedError, TransientError
+from agent.domain.run import Limits, RateLimitedError, RunFailedError, TransientError
 
 TASK = "11111111-1111-1111-1111-111111111111"
 WORKSPACE = "22222222-2222-2222-2222-222222222222"
 TOKEN = "enc_mcp_secret-token-value"
+# The production policy pauses seconds between attempts; the same attempts, without the wait.
+FAST_RETRY = RetryPolicy(
+    retry_on=RateLimitedError, max_attempts=4, initial_interval=0.01, jitter=False
+)
 
 
 class FakeModel:
@@ -40,6 +45,7 @@ class FakeLibrary:
         self.saves: list[tuple[str, str, DraftArgs]] = []
         self.documents: dict[tuple[str, str], str] = {}
         self.fail_search: Exception | None = None
+        self.rate_limited_searches = 0
         self.crash_after_save = False
         self.passages = [
             {"document_id": "doc-a", "title": "Refund policy A", "text": "30 days", "score": 0.9},
@@ -58,6 +64,9 @@ class FakeTools:
     async def search(self, query, limit):
         if self.library.fail_search is not None:
             raise self.library.fail_search
+        if self.library.rate_limited_searches > 0:
+            self.library.rate_limited_searches -= 1
+            raise RateLimitedError("search: the workspace rate limit was reached")
         return self.library.passages
 
     async def read(self, document_id, max_chars):
@@ -78,7 +87,7 @@ def new_runs(limits=None, model=None):
     model = model or FakeModel()
     saver = InMemorySaver()
     limits = limits or Limits()
-    runs = Runs(build_graph(model, limits, saver), library.tools_for, limits)
+    runs = Runs(build_graph(model, limits, saver, FAST_RETRY), library.tools_for, limits)
     return runs, library, model, saver
 
 
@@ -219,6 +228,27 @@ async def test_revoked_access_fails_and_an_outage_interrupts():
     await runs.resume(TASK, TOKEN)
     await runs.wait(TASK)
     assert (await runs.view(TASK))["status"] == "waiting_approval"
+
+
+async def test_a_rate_limited_step_runs_again_after_a_pause():
+    runs, library, _, _ = new_runs()
+    library.rate_limited_searches = 1
+
+    run = await start_and_wait(runs)
+
+    assert run["status"] == "waiting_approval"
+    assert library.rate_limited_searches == 0
+    assert [s["name"] for s in run["steps"]].count("search") == 1
+
+
+async def test_a_rate_limit_that_persists_interrupts_the_run():
+    runs, library, _, _ = new_runs()
+    library.fail_search = RateLimitedError("search: the workspace rate limit was reached")
+
+    run = await start_and_wait(runs)
+
+    assert run["status"] == "interrupted"
+    assert "rate limit" in run["error"]
 
 
 async def test_no_relevant_documents_fails_with_a_reason():

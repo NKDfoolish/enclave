@@ -8,6 +8,8 @@ package domain
 
 import (
 	"errors"
+	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -122,3 +124,27 @@ var (
 	// model (e.g. only external models are configured and none is allowed).
 	ErrNoModelAllowed = errors.New("the workspace's AI settings allow no model for answering")
 )
+
+// RateLimitedError is returned when the workspace has used up its share of model calls for
+// now (the LLM Gateway's per-workspace limit). Asking again after RetryAfter may succeed.
+type RateLimitedError struct {
+	RetryAfter time.Duration
+}
+
+// Error says how long to wait, in whole seconds, in words safe to show to the member.
+func (e *RateLimitedError) Error() string {
+	return "this workspace is asking too many questions right now; try again in " + inSeconds(e.RetryAfter)
+}
+
+// RetrySeconds rounds a wait up to whole seconds, at least one, as Retry-After expects.
+func RetrySeconds(wait time.Duration) int {
+	return max(1, int(math.Ceil(wait.Seconds())))
+}
+
+// inSeconds words a wait as "1 second" or "N seconds", rounded up as RetrySeconds does.
+func inSeconds(wait time.Duration) string {
+	if seconds := RetrySeconds(wait); seconds != 1 {
+		return fmt.Sprintf("%d seconds", seconds)
+	}
+	return "1 second"
+}

@@ -6,6 +6,8 @@ requires-python = ">=3.13"
 dependencies = [
     # Must be >= the plugin versions in buf.gen.yaml.
     "grpcio>=1.73.1",
+    # Rich gRPC errors: RetryInfo tells the Core API how long a rate-limited caller waits.
+    "grpcio-status>=1.73.1",
     "protobuf>=6.31.1",
     # Model calls go through the LLM Gateway, which speaks OpenAI's API. Ragas (eval group)
     # needs instructor, which supports openai 2.x only.

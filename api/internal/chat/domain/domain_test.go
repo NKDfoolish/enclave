@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -59,5 +60,25 @@ func TestCleanQuestionAndTitle(t *testing.T) {
 	}
 	if TitleFrom("Refunds\n  in   March?") != "Refunds in March?" {
 		t.Fatal("whitespace in titles is collapsed")
+	}
+}
+
+func TestRateLimitedErrorSaysHowLongToWait(t *testing.T) {
+	tests := []struct {
+		wait time.Duration
+		want string
+	}{
+		{200 * time.Millisecond, "try again in 1 second"},
+		{time.Second, "try again in 1 second"},
+		{1500 * time.Millisecond, "try again in 2 seconds"},
+		{7 * time.Second, "try again in 7 seconds"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.wait.String(), func(t *testing.T) {
+			err := &RateLimitedError{RetryAfter: tt.wait}
+			if !strings.HasSuffix(err.Error(), tt.want) {
+				t.Fatalf("Error() = %q, want it to end with %q", err.Error(), tt.want)
+			}
+		})
 	}
 }

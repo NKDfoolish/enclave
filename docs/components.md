@@ -149,7 +149,7 @@ Other packages in `api/internal/`:
 | `authn` | The `Principal` (user ID, email) put in the request context by `RequireAuth`; shared by every context. |
 | `config` | Reads and validates every `API_*` setting at startup, reporting all problems at once. |
 | `diagnostics` | `/healthz` and the debug RAG ping. |
-| `ragclient` | gRPC client for `rag.v1.RagService` with the service token and deadlines (`Answer` streams; `Search` and `DocumentText` get a 30 s deadline). |
+| `ragclient` | gRPC client for `rag.v1.RagService` with the service token and deadlines (`Answer` streams; `Search` and `DocumentText` get a 30 s deadline). `RetryDelay` reads the `RetryInfo` detail of a `RESOURCE_EXHAUSTED` status, so `chat` and `mcpaccess` can answer 429 with `Retry-After` ([ADR 0010](adr/0010-rate-limit-errors.md)). |
 
 ## 3. Shared Go platform
 
@@ -342,12 +342,12 @@ flowchart LR
 | Module | Purpose |
 |---|---|
 | `domain/actions.py` | The approval policy (`requires_approval`; unknown actions need approval) and `args_hash`, identical to Go's `ArgsHash`. |
-| `domain/run.py` | Run statuses, `Limits`, and the two error kinds: `RunFailedError` (ends the run) and `TransientError` (stops it, resumable). |
+| `domain/run.py` | Run statuses, `Limits`, and the error kinds: `RunFailedError` (ends the run), `TransientError` (stops it, resumable) and its `RateLimitedError`, which the graph's `RetryPolicy` retries first. |
 | `app/graph.py` | The graph: state schema, the nine steps, limit accounting, conditional edges to END. Declares `DocumentTools` and `ChatModel`. The MCP token lives in `RunContext` (runtime context, never checkpointed). |
 | `app/prompts.py` | One narrow prompt per model step. |
 | `app/runs.py` | One background `asyncio.Task` per executing run; derives a run's status from its checkpoint and from what this process knows (executing, cancelled). |
-| `infra/mcp_tools.py` | MCP client over streamable HTTP with the task's token; maps 401/403 to `RunFailedError`, outages to `TransientError`. |
-| `infra/gateway.py` | Chat completions with the agent's gateway token; reads the cost header. |
+| `infra/mcp_tools.py` | MCP client over streamable HTTP with the task's token; maps 401/403 to `RunFailedError`, a tool error saying "rate limit" to `RateLimitedError`, outages to `TransientError`. |
+| `infra/gateway.py` | Chat completions with the agent's gateway token; reads the cost header; 429 becomes `RateLimitedError`. |
 | `infra/checkpoints.py` | Connection pool with `search_path=agent_checkpoints`; runs the library's `setup()`. |
 | `transport/http.py` | `/runs` API for the Core API (`runner.go` is its client). |
 | `eval/` | Sample policies, fixed cases, and the end-to-end runner (`make agent-eval`). |
@@ -487,7 +487,7 @@ Invariants worth knowing:
 | MCP server → Core API | REST + JSON `/v1/mcp/session`, `/v1/mcp/search`, `/v1/mcp/documents/{id}`, `/v1/mcp/drafts` with the member's token | [MCP flows](flows/mcp.md), [agent flows](flows/agent.md) |
 | Core API → agent service | REST + JSON `POST /runs`, `GET /runs/{task}`, `POST /runs/{task}/resume`, `POST /runs/{task}/cancel`; `Authorization: Bearer <AGENT_SERVICE_TOKEN>` | `agent/src/agent/transport/http.py`, `api/internal/agent/infra/runner.go` |
 | Agent service → MCP server | MCP over streamable HTTP with the task-scoped token | [agent flows](flows/agent.md) |
-| Core API → RAG server | gRPC `enclave.rag.v1.RagService` (`Ping`, `Answer` server stream, `Search`, `DocumentText`) | [`proto/enclave/rag/v1/rag.proto`](../proto/enclave/rag/v1/rag.proto) (`make proto`) |
+| Core API → RAG server | gRPC `enclave.rag.v1.RagService` (`Ping`, `Answer` server stream, `Search`, `DocumentText`); a rate limit is `RESOURCE_EXHAUSTED` with a `google.rpc.RetryInfo` detail | [`proto/enclave/rag/v1/rag.proto`](../proto/enclave/rag/v1/rag.proto) (`make proto`), [ADR 0010](adr/0010-rate-limit-errors.md) |
 | RAG, agent → Gateway | OpenAI-format HTTP: `/v1/chat/completions`, `/v1/embeddings`, `/v1/models`; headers `Authorization`, `X-Enclave-Workspace-ID`, `X-Request-ID`; non-streamed responses carry `X-Enclave-Cost-Microusd` | [ADR 0004](adr/0004-llm-gateway.md), [gateway flows](flows/gateway.md) |
 | Core API → ingestion worker | Redis Stream `rag:ingest`, one field `document_id` | [database.md › Redis](database.md#redis) |
 | Gateway → providers | OpenAI chat/embeddings wire format (Ollama, vLLM, NVIDIA); Anthropic Messages API via SDK | `gateway/internal/llm/infra/{openai,anthropic}` |

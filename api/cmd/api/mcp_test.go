@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	documentdomain "enclave/api/internal/document/domain"
 	mcpaccessapp "enclave/api/internal/mcpaccess/app"
@@ -19,15 +20,19 @@ import (
 // fakeLibrary stands in for the RAG service's Search and DocumentText. It records the
 // visibilities it was given, which is what the Core API decides.
 type fakeLibrary struct {
-	mu       sync.Mutex
-	searches []mcpaccessapp.SearchRequest
-	reads    []mcpaccessapp.TextRequest
+	mu        sync.Mutex
+	searches  []mcpaccessapp.SearchRequest
+	reads     []mcpaccessapp.TextRequest
+	searchErr error // returned by Search when set
 }
 
 func (f *fakeLibrary) Search(_ context.Context, req mcpaccessapp.SearchRequest) ([]mcpaccessdomain.Passage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.searches = append(f.searches, req)
+	if f.searchErr != nil {
+		return nil, f.searchErr
+	}
 	return []mcpaccessdomain.Passage{{Title: "Refund policy", Text: "Refunds within 30 days.", Score: 0.8}}, nil
 }
 
@@ -39,6 +44,12 @@ func (f *fakeLibrary) DocumentText(_ context.Context, req mcpaccessapp.TextReque
 		Title:    "Support policy",
 		Sections: []mcpaccessdomain.Section{{Page: 1, Text: "Page one."}},
 	}, nil
+}
+
+func (f *fakeLibrary) failSearches(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.searchErr = err
 }
 
 func (f *fakeLibrary) lastSearch() mcpaccessapp.SearchRequest {
@@ -199,6 +210,22 @@ func TestMCPAccess(t *testing.T) {
 		wantStatus(t, "limit too high", status, http.StatusBadRequest, body)
 		status, body = env.mcpCall(t, staffToken, http.MethodGet, "/v1/mcp/documents/"+internalID+"?max_chars=abc", nil)
 		wantStatus(t, "max_chars not a number", status, http.StatusBadRequest, body)
+	})
+
+	t.Run("a rate-limited search is 429 and says to wait", func(t *testing.T) {
+		env.library.failSearches(&mcpaccessdomain.RateLimitedError{RetryAfter: 4 * time.Second})
+		t.Cleanup(func() { env.library.failSearches(nil) })
+
+		status, body := env.mcpCall(t, clientToken, http.MethodPost, "/v1/mcp/search", map[string]any{"query": "refunds"})
+
+		if status != http.StatusTooManyRequests || errorCode(body) != "rate_limited" {
+			t.Fatalf("status %d body %v", status, body)
+		}
+		// The agent reads "rate limit" in the message as a pause, not a refusal.
+		if message := body["error"].(map[string]any)["message"].(string); !strings.Contains(message, "rate limit") ||
+			!strings.Contains(message, "4 seconds") {
+			t.Fatalf("message %q", message)
+		}
 	})
 
 	t.Run("clients cannot read internal documents, even by direct call", func(t *testing.T) {

@@ -12,8 +12,8 @@ in eval/questions.json as the role the question names. It measures:
 - latency: time to the first word and to the full answer.
 
 Questions are asked back to back, faster than the gateway's per-workspace rate limit allows, so
-a question that fails with a transient error is asked again after a pause; the report counts
-those under "asked_again".
+a question that is rate-limited (or meets a transient outage) is asked again after the wait the
+API asks for; the report counts those under "asked_again".
 
 With --ragas it also scores answer relevancy and faithfulness with Ragas, using the gateway's
 chat-judge model. Needs the Core API, the gateway, the RAG server and worker running, and
@@ -42,10 +42,12 @@ PASSWORD = "eval-password-0123456789"
 RESULTS = Path(__file__).parent / "results"
 QUESTIONS = Path(__file__).parent / "questions.json"
 REFUSALS = ("not contain enough", "không có đủ", "do not contain", "does not contain")
-# The API reports a transient failure (most often the gateway's per-workspace rate limit,
-# which the eval's back-to-back questions exceed) as "answer_unavailable". Wait and ask again:
-# the token bucket refills about one call per second.
-TRANSIENT_ERROR = "answer_unavailable"
+# Back-to-back questions exceed the gateway's per-workspace rate limit: the API answers
+# "rate_limited" with the seconds until the next model call is allowed (Retry-After, or
+# retry_after_s in the stream). A question needs two calls (embed, then chat), so that wait is
+# only a minimum: a question is asked again after the longer of it and the next pause below
+# (also used for an outage, "answer_unavailable"), at most len(RETRY_DELAYS_S) more times.
+TRANSIENT_ERRORS = ("rate_limited", "answer_unavailable")
 RETRY_DELAYS_S = (2, 5, 10, 20)
 
 
@@ -85,6 +87,7 @@ class Answer:
     citations: list[dict] = field(default_factory=list)
     error: str = ""
     error_code: str = ""
+    retry_after_s: int | None = None
     first_token_s: float | None = None
     total_s: float = 0.0
     attempts: int = 1
@@ -94,9 +97,9 @@ def ask_with_retry(user: User, workspace_id: str, question: str) -> Answer:
     """Ask question, asking again after a pause while the API reports a transient failure."""
     answer = ask(user, workspace_id, question)
     for delay in RETRY_DELAYS_S:
-        if answer.error_code != TRANSIENT_ERROR:
+        if answer.error_code not in TRANSIENT_ERRORS:
             break
-        time.sleep(delay)
+        time.sleep(max(answer.retry_after_s or 0, delay))
         attempts = answer.attempts + 1
         answer = ask(user, workspace_id, question)
         answer.attempts = attempts
@@ -115,6 +118,8 @@ def ask(user: User, workspace_id: str, question: str) -> Answer:
             response.read()
             answer.error = f"{response.status_code} {response.text}"
             answer.error_code = error_code(response)
+            if response.headers.get("Retry-After", "").isdigit():
+                answer.retry_after_s = int(response.headers["Retry-After"])
             return answer
         for line in response.iter_lines():
             if line.startswith("event: "):
@@ -132,6 +137,7 @@ def ask(user: User, workspace_id: str, question: str) -> Answer:
                 elif event == "error":
                     answer.error = data["error"]["message"]
                     answer.error_code = data["error"].get("code", "")
+                    answer.retry_after_s = data["error"].get("retry_after_s")
     answer.total_s = time.monotonic() - started
     return answer
 

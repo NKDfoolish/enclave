@@ -40,3 +40,11 @@ class TransientError(Exception):
 
     The run stops where it is and can be resumed from its last checkpoint.
     """
+
+
+class RateLimitedError(TransientError):
+    """The workspace reached the LLM Gateway's rate limit; the same call succeeds a bit later.
+
+    The graph retries the step after a short pause; if the limit still holds, the run stops
+    like any TransientError and can be resumed.
+    """

@@ -90,6 +90,7 @@ object) is described in [docs/database.md](../database.md).
 | 60 | [Resume after a crash or outage](agent.md#60-resume-after-a-crash-or-outage) | `POST .../agent/tasks/{task}/resume` | `ResumeTask`, `Runs.resume` |
 | 61 | [Cancel a task](agent.md#61-cancel-a-task) | `POST .../agent/tasks/{task}/cancel` | `CancelTask` |
 | 62 | [Agent evaluation](agent.md#62-agent-evaluation) | `make agent-eval` | `agent/eval/run.py` |
+| 63 | [A rate limit reaches the caller](chat.md#63-a-rate-limit-reaches-the-caller) | gateway 429 during chat, MCP tools or an agent run | `RateLimitedError`, `ragclient.RetryDelay`, `RATE_LIMIT_RETRY` |
 
 ## Components
 

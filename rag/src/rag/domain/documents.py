@@ -46,3 +46,15 @@ class GatewayError(Exception):
     def __init__(self, message: str, retryable: bool):
         super().__init__(message)
         self.retryable = retryable
+
+
+class RateLimitedError(GatewayError):
+    """The workspace used up its model-call budget; a call after retry_after_s may succeed.
+
+    Kept apart from other gateway failures so the caller can say "wait N seconds" instead of
+    "unavailable".
+    """
+
+    def __init__(self, message: str, retry_after_s: int):
+        super().__init__(message, retryable=True)
+        self.retry_after_s = retry_after_s

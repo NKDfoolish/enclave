@@ -6,11 +6,13 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	ragv1 "enclave/gen/go/enclave/rag/v1"
 )
@@ -83,5 +85,56 @@ func TestAnswerAuthenticatesCoreAPI(t *testing.T) {
 	c := newTestClient(t, &fakeRag{})
 	if err := c.Answer(context.Background(), &ragv1.AnswerRequest{}, func(*ragv1.AnswerResponse) error { return nil }); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// limitedRag answers every Search with searchErr, as the RAG service does when the gateway
+// rate-limits the workspace.
+type limitedRag struct {
+	ragv1.UnimplementedRagServiceServer
+	searchErr error
+}
+
+func (f *limitedRag) Search(context.Context, *ragv1.SearchRequest) (*ragv1.SearchResponse, error) {
+	return nil, f.searchErr
+}
+
+// exhausted builds a RESOURCE_EXHAUSTED status, with a RetryInfo detail when delay > 0.
+func exhausted(t *testing.T, delay time.Duration) error {
+	t.Helper()
+	st := status.New(codes.ResourceExhausted, "workspace rate limit exceeded")
+	if delay > 0 {
+		var err error
+		st, err = st.WithDetails(&errdetails.RetryInfo{RetryDelay: durationpb.New(delay)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return st.Err()
+}
+
+func TestRetryDelay(t *testing.T) {
+	tests := []struct {
+		name      string
+		searchErr error
+		wantDelay time.Duration
+		wantOK    bool
+	}{
+		{"retry info travels across the call", exhausted(t, 4*time.Second), 4 * time.Second, true},
+		{"missing retry info means one second", exhausted(t, 0), time.Second, true},
+		{"a shorter delay is raised to one second", exhausted(t, 200*time.Millisecond), time.Second, true},
+		{"other failures are not rate limits", status.Error(codes.Unavailable, "down"), 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newTestClient(t, &limitedRag{searchErr: tt.searchErr})
+
+			_, err := c.Search(context.Background(), &ragv1.SearchRequest{})
+			delay, ok := RetryDelay(err)
+
+			if ok != tt.wantOK || delay != tt.wantDelay {
+				t.Fatalf("RetryDelay = %v, %v; want %v, %v", delay, ok, tt.wantDelay, tt.wantOK)
+			}
+		})
 	}
 }

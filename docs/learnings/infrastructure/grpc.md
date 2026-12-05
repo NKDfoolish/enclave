@@ -65,6 +65,14 @@ Field **names are not on the wire**, only numbers. Hence the evolution rules:
 - **Status codes**: `OK`, `INVALID_ARGUMENT`, `NOT_FOUND`, `PERMISSION_DENIED`,
   `UNAUTHENTICATED`, `RESOURCE_EXHAUSTED`, `UNAVAILABLE` (retryable), `DEADLINE_EXCEEDED`,
   `INTERNAL`... They map cleanly to HTTP statuses at the edge.
+- **Rich error model**: a status can carry typed **details** (`google.rpc.Status.details`, a list
+  of `Any` messages, sent in the `grpc-status-details-bin` trailer). Standard ones include
+  `RetryInfo` (how long to wait), `BadRequest` (which field is wrong), `QuotaFailure` and
+  `ErrorInfo` (a machine-readable reason). Enclave's RAG service answers a rate-limited call
+  with `RESOURCE_EXHAUSTED` plus `RetryInfo{retry_delay}` (`grpcio-status` in Python), and the
+  Core API reads it with `status.FromError(err).Details()` and `errdetails.RetryInfo`
+  (`ragclient.RetryDelay`) to send `429` + `Retry-After` to the browser
+  ([ADR 0010](../../adr/0010-rate-limit-errors.md), flow 63).
 - **Metadata**: key-value headers per call. Enclave sends `authorization: Bearer <service
   token>`, checked in Python with a constant-time comparison (`rag/transport/grpc_server.py`),
   and `x-request-id` for log correlation.

@@ -54,7 +54,7 @@ sequenceDiagram
     S->>S: secret = "enc_mcp_" + 128 random bits, hash = SHA-256(secret)
     S->>PG: INSERT mcp_tokens (ws, user, name, hash, expires_at)
     H-->>M: 201 {id, name, expires_at, token: secret}
-    Note over M: The secret is shown once; the member pastes it into the MCP client's config.
+    Note over M: The secret is shown once — the member pastes it into the MCP client's config.
 
     M->>H: GET .../mcp-tokens
     H->>S: ListTokens → SELECT live tokens WHERE workspace_id AND user_id
@@ -158,6 +158,9 @@ sequenceDiagram
     alt RAG or gateway down
         API-->>M: 502 tool_unavailable
         M-->>C: result {isError: true, "the document service is unavailable, try again later"}
+    else the workspace hit the gateway's rate limit (flow 63)
+        API-->>M: 429 rate_limited + Retry-After
+        M-->>C: result {isError: true, "the workspace rate limit was reached — try again in N seconds"}
     end
     API-->>M: 200 {passages}
     M-->>C: result {structuredContent: {passages}, content: [JSON text]}
@@ -192,7 +195,7 @@ sequenceDiagram
         M-->>C: result {isError: true, "not found"}
         Note over C,S: The RAG service is never asked: a known document ID is not enough.
     end
-    S->>S: IsDownloadable (ready only; staff can see unchecked uploads, but not read them here)
+    S->>S: IsDownloadable (ready only — staff can see unchecked uploads, but not read them here)
     S->>R: DocumentText {workspace_id, document_id, visibilities, max_chars}
     R->>PG: documents.get(id): re-check workspace, visibility in visibilities, ready
     alt re-check fails or file missing
@@ -241,11 +244,11 @@ sequenceDiagram
         A->>API: PATCH .../members/{user} {role: client}
         C->>M: tools/call search_documents
         M->>API: role is now client → visibilities [client_common]
-        M-->>C: only shared passages; get_document on an internal document → isError "not found"
+        M-->>C: only shared passages — get_document on an internal document → isError "not found"
     else document unshared (flow 24)
         A->>API: PATCH .../documents/{id} {visibility: internal}
         C->>M: tools/call get_document (client)
-        M-->>C: isError "not found" (GetDocument check); search drops it at once (the RAG re-check reads the current visibility from Postgres)
+        M-->>C: isError "not found" (GetDocument check) — search drops it at once (the RAG re-check reads the current visibility from Postgres)
     end
     Note over API,PG: Token expiry needs no action: the lookup filters expires_at > now().
 ```

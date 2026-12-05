@@ -24,7 +24,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
-from langgraph.types import interrupt
+from langgraph.types import RetryPolicy, interrupt
 
 from agent.app import prompts
 from agent.domain.actions import ACTION_SAVE_DRAFT, DraftArgs, args_hash, requires_approval
@@ -35,6 +35,7 @@ from agent.domain.run import (
     REJECTED,
     RUNNING,
     Limits,
+    RateLimitedError,
     RunFailedError,
 )
 
@@ -46,6 +47,11 @@ SEARCH_LIMIT = 6
 MAX_SOURCES = 4
 MAX_DOCUMENT_CHARS = 12_000
 MAX_TITLE_CHARS = 120
+# A step stopped by the gateway's per-workspace rate limit runs again after about 2, 4 and 8
+# seconds; the limit refills about one call a second. Other errors are not retried here.
+RATE_LIMIT_RETRY = RetryPolicy(
+    retry_on=RateLimitedError, max_attempts=4, initial_interval=2.0, max_interval=10.0
+)
 
 
 class DocumentTools(Protocol):
@@ -138,9 +144,15 @@ def initial_state(goal: str, workspace_id: str) -> State:
 
 
 def build_graph(
-    model: ChatModel, limits: Limits, checkpointer: BaseCheckpointSaver
+    model: ChatModel,
+    limits: Limits,
+    checkpointer: BaseCheckpointSaver,
+    retry_policy: RetryPolicy = RATE_LIMIT_RETRY,
 ) -> CompiledStateGraph:
-    """Compile the agent graph with the given model, limits and checkpointer."""
+    """Compile the agent graph with the given model, limits and checkpointer.
+
+    retry_policy says when a step that raised runs again; tests pass one with short pauses.
+    """
     agent = _Agent(model, limits)
     nodes = [
         ("plan", agent.plan),
@@ -155,7 +167,7 @@ def build_graph(
     ]
     builder = StateGraph(State, context_schema=RunContext)
     for name, node in nodes:
-        builder.add_node(name, _guarded(name, node))
+        builder.add_node(name, _guarded(name, node), retry_policy=retry_policy)
     builder.add_edge(START, "plan")
     for (name, _), (next_name, _) in itertools.pairwise(nodes):
         if name == "propose":
