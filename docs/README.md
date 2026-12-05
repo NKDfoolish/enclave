@@ -36,6 +36,7 @@ most common readers.
 | [agent/README.md](../agent/README.md) | how-to | Run the agent service, what each task status means, the guarantees, the evaluation |
 | [README](../README.md) | how-to + reference | Prerequisites, running locally, `make` targets, endpoint list |
 | [learnings/](learnings/) | journal | Per-part notes: what was built, concepts, bugs hit, measurements, interview questions |
+| [learnings/infrastructure/](learnings/infrastructure/README.md) | explanation | Deep dive per tool (Postgres, Redis, Qdrant, object storage, gRPC, Docker, sqlc and goose): how it works inside, how Enclave uses it, other features, alternatives, commands, pitfalls |
 | [ENCLAVE_PLAN_EN.md](../ENCLAVE_PLAN_EN.md) | plan | The roadmap, part by part |
 
 ## Keeping the docs true
