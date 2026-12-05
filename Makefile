@@ -81,7 +81,7 @@ test-db: ## Create the enclave_test database if missing and migrate it
 	$(GOOSE) -dir $(MIGRATIONS_DIR) postgres "$(TEST_DATABASE_URL)" up
 
 ##@ Code
-.PHONY: proto sqlc setup lint fmt test smoke bench-gateway run-api run-rag run-rag-worker run-gateway rag-reindex rag-eval
+.PHONY: proto sqlc setup lint fmt test smoke bench-gateway run-api run-rag run-rag-worker run-gateway rag-reindex rag-eval inference-bench
 proto: ## Lint protos and regenerate Go and Python code
 	buf lint
 	buf generate
@@ -91,21 +91,25 @@ sqlc: ## Regenerate the typed Go code for every infra/queries.sql (see sqlc.yaml
 
 setup: ## Install Python dependencies
 	cd rag && uv sync
+	cd inference && uv sync
 
 lint: ## Lint Go, Python and protos
 	buf lint
 	$(GOLANGCI_LINT) run ./...
 	go run ./scripts/doccheck api gateway internal web scripts
 	cd rag && uv run ruff check . && uv run ruff format --check .
-	python3 scripts/pydoccheck.py rag/src rag/eval
+	cd inference && uv run ruff check . && uv run ruff format --check .
+	python3 scripts/pydoccheck.py rag/src rag/eval inference/benchmark
 
 fmt: ## Format Go and Python code
 	gofmt -w api gateway mcp
 	cd rag && uv run ruff check --fix . && uv run ruff format .
+	cd inference && uv run ruff check --fix . && uv run ruff format .
 
 test: test-db ## Run Go and Python tests (Go integration tests use enclave_test)
 	go test -race ./...
 	cd rag && uv run pytest
+	cd inference && uv run pytest
 
 smoke: ## End-to-end check: Go API calls Python RAG over gRPC
 	./scripts/smoke.sh
@@ -121,6 +125,9 @@ rag-reindex: ## Queue every ready document for indexing again (after changing th
 
 rag-eval: ## Evaluate Q&A on the sample documents (api, gateway, rag, worker running; ARGS=--ragas)
 	cd rag && PYTHONPATH=src:gen:. uv run --group eval python -m eval.run $(ARGS)
+
+inference-bench: ## Benchmark a model server (vLLM, or Ollama as stand-in); see inference/README.md
+	cd inference && uv run python -m benchmark $(ARGS)
 
 bench-gateway: ## Measure the latency the LLM Gateway adds, with k6 and a fake provider
 	./scripts/bench-gateway.sh

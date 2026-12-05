@@ -102,20 +102,21 @@ func buildProviders(providers []config.ProviderConfig, httpClient *http.Client, 
 			}
 		}
 
+		baseURL := p.EffectiveBaseURL()
 		switch p.Kind {
 		case config.KindOpenAI:
 			client := openai.New(openai.Options{
-				Provider: p.Name, BaseURL: p.BaseURL, APIKey: apiKey,
+				Provider: p.Name, BaseURL: baseURL, APIKey: apiKey,
 				HTTPClient: httpClient, SendInputType: p.SendInputType,
 			})
 			chatProviders[p.Name] = client
 			embedders[p.Name] = client
 		case config.KindAnthropic:
 			chatProviders[p.Name] = anthropic.New(anthropic.Options{
-				Provider: p.Name, BaseURL: p.BaseURL, APIKey: apiKey, HTTPClient: httpClient,
+				Provider: p.Name, BaseURL: baseURL, APIKey: apiKey, HTTPClient: httpClient,
 			})
 		}
-		logger.Info("provider enabled", "provider", p.Name, "kind", p.Kind, "external", p.External)
+		logger.Info("provider enabled", "provider", p.Name, "kind", p.Kind, "external", p.External, "base_url", baseURL)
 	}
 	return chatProviders, embedders
 }

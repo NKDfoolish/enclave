@@ -15,6 +15,25 @@ func TestRealCatalogLoads(t *testing.T) {
 	}
 }
 
+func TestEffectiveBaseURL(t *testing.T) {
+	provider := ProviderConfig{BaseURL: "http://localhost:8000/v1", BaseURLEnv: "TEST_VLLM_BASE_URL"}
+
+	t.Setenv("TEST_VLLM_BASE_URL", "")
+	if got := provider.EffectiveBaseURL(); got != "http://localhost:8000/v1" {
+		t.Fatalf("unset variable: got %q, want the catalog URL", got)
+	}
+
+	t.Setenv("TEST_VLLM_BASE_URL", "http://gpu-host:8000/v1")
+	if got := provider.EffectiveBaseURL(); got != "http://gpu-host:8000/v1" {
+		t.Fatalf("set variable: got %q, want the override", got)
+	}
+
+	withoutEnv := ProviderConfig{BaseURL: "http://localhost:11434/v1"}
+	if got := withoutEnv.EffectiveBaseURL(); got != "http://localhost:11434/v1" {
+		t.Fatalf("no base_url_env: got %q", got)
+	}
+}
+
 func TestCatalogValidation(t *testing.T) {
 	ollama := ProviderConfig{Name: "ollama", Kind: KindOpenAI, BaseURL: "http://localhost:11434/v1"}
 	claude := ProviderConfig{Name: "anthropic", Kind: KindAnthropic, BaseURL: "https://api.anthropic.com", External: true}

@@ -17,7 +17,8 @@ A private document workspace: businesses keep a document library, share selected
 | `gen/go/`, `rag/gen/` | Generated code (`make proto`, committed) | |
 | `*/infra/db/` | Typed queries generated from `infra/queries.sql` (`make sqlc`, committed). [ADR 0006](docs/adr/0006-sqlc-for-data-access.md) | |
 | `web/` | Browser UI (plain HTML/JS, embedded in the API binary) | Part 4 |
-| `mcp/`, `agent/`, `inference/`, `infra/` | Later parts | Not started |
+| `inference/` | Self-hosted models: vLLM compose file for a GPU host, and a benchmark for any OpenAI-compatible server. [ADR 0007](docs/adr/0007-self-hosted-inference.md), [runbook](inference/README.md) | Part 5 (GPU run pending) |
+| `mcp/`, `agent/`, `infra/` | Later parts | Not started |
 
 Go services share one module at the repo root (`go.mod`).
 
@@ -57,6 +58,8 @@ make run-rag-worker    # RAG ingestion worker (indexes documents)
 Upload a document, wait until its status says "searchable", then ask in "Ask the documents".
 `make rag-eval` runs the 42-question evaluation against a sample corpus (add `ARGS=--ragas` for
 Ragas scores); `make rag-reindex` re-queues every document after changing the embedding model.
+`make inference-bench` measures a model server (vLLM on a GPU, or Ollama as a stand-in); see
+[inference/README.md](inference/README.md).
 
 ### LLM Gateway
 
@@ -119,4 +122,4 @@ Errors look like `{"error": {"code": "...", "message": "...", "request_id": "...
 | `POST` | `/v1/workspaces/{id}/conversations/{conversationID}/messages` | owner: ask; the answer streams as Server-Sent Events (`sources`, `delta`, `done`) |
 
 Non-members get `404` for anything inside a workspace, so workspace IDs cannot be probed.
-Authentication design: [ADR 0002](docs/adr/0002-jwt-authentication.md). Document storage: [ADR 0003](docs/adr/0003-document-storage.md). LLM Gateway: [ADR 0004](docs/adr/0004-llm-gateway.md). RAG and Q&A: [ADR 0005](docs/adr/0005-rag-and-qa.md). Data access with sqlc: [ADR 0006](docs/adr/0006-sqlc-for-data-access.md).
+Authentication design: [ADR 0002](docs/adr/0002-jwt-authentication.md). Document storage: [ADR 0003](docs/adr/0003-document-storage.md). LLM Gateway: [ADR 0004](docs/adr/0004-llm-gateway.md). RAG and Q&A: [ADR 0005](docs/adr/0005-rag-and-qa.md). Data access with sqlc: [ADR 0006](docs/adr/0006-sqlc-for-data-access.md). Self-hosted inference: [ADR 0007](docs/adr/0007-self-hosted-inference.md).

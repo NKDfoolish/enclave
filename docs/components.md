@@ -160,7 +160,7 @@ flowchart LR
     a -->|"ChatProvider / Embedder"| oa & an
     a -->|"Policies, UsageRecorder"| pgI
     a -->|"RateLimiter"| rl
-    oa --> ollama["Ollama · NVIDIA · OpenAI"]
+    oa --> ollama["Ollama · vLLM · NVIDIA · OpenAI"]
     an --> anth["Anthropic"]
 ```
 
@@ -169,6 +169,24 @@ The ports `app` declares (`app/service.go`): `ChatProvider`, `Embedder`, `Polici
 use case: `transport` passes an `sseOutput` (streams) or a `collectOutput` (one JSON body), and
 `app` only calls `Begin(route)` and `Write(chunk)`. Calling `Begin` is the commit point after
 which no fallback happens ([flows 29–33](flows/gateway.md)).
+
+The same openai adapter serves every OpenAI-compatible server, including Enclave's own vLLM
+servers (providers `vllm-chat`, `vllm-embed`). Their address comes from `base_url_env` when set
+(`config.ProviderConfig.EffectiveBaseURL`), so the catalog does not change between a laptop, a
+GPU host and AWS ([flow 48](flows/inference.md#48-self-hosted-model-call)).
+
+### Inference benchmark (`inference/`, Part 5)
+
+Not a running service: `compose.gpu.yaml` starts vLLM on a GPU host, and the `benchmark`
+package measures any OpenAI-compatible server directly ([flow 50](flows/inference.md#50-benchmark-a-model-server)).
+
+| Module | Job |
+|---|---|
+| `benchmark/workload.py` | The fixed RAG-shaped prompts and passages, so runs are comparable |
+| `benchmark/client.py` | `ModelServer`: streamed chat with time to first token, embeddings, over plain `httpx` |
+| `benchmark/stats.py` | Pure maths: percentiles, throughput, $/M tokens, break-even rate |
+| `benchmark/report.py` | Markdown report and raw JSON |
+| `benchmark/__main__.py` | CLI: concurrency levels in a thread pool |
 
 ## 5. RAG service
 
@@ -340,5 +358,5 @@ Invariants worth knowing:
 | Core API → RAG server | gRPC `enclave.rag.v1.RagService` (`Ping`, `Answer` server stream) | [`proto/enclave/rag/v1/rag.proto`](../proto/enclave/rag/v1/rag.proto) (`make proto`) |
 | RAG → Gateway | OpenAI-format HTTP: `/v1/chat/completions`, `/v1/embeddings`, `/v1/models`; headers `Authorization`, `X-Enclave-Workspace-ID`, `X-Request-ID` | [ADR 0004](adr/0004-llm-gateway.md), [gateway flows](flows/gateway.md) |
 | Core API → ingestion worker | Redis Stream `rag:ingest`, one field `document_id` | [database.md › Redis](database.md#redis) |
-| Gateway → providers | OpenAI chat/embeddings wire format; Anthropic Messages API via SDK | `gateway/internal/llm/infra/{openai,anthropic}` |
+| Gateway → providers | OpenAI chat/embeddings wire format (Ollama, vLLM, NVIDIA); Anthropic Messages API via SDK | `gateway/internal/llm/infra/{openai,anthropic}` |
 | Services → Postgres | Shared schema, one writer per table | [database.md](database.md#who-owns-which-table) |

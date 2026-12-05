@@ -20,6 +20,7 @@ object) is described in [docs/database.md](../database.md).
 | [gateway.md](gateway.md) | LLM Gateway: routing, streaming, fallback, rate limit | 28–36 |
 | [indexing.md](indexing.md) | RAG ingestion: from a document change to vectors in Qdrant | 37–41 |
 | [chat.md](chat.md) | Conversations, asking a question, retrieval, access after the fact | 42–47 |
+| [inference.md](inference.md) | Self-hosted models: vLLM behind the gateway, switching, benchmark | 48–50 |
 
 ## Every flow
 
@@ -72,6 +73,9 @@ object) is described in [docs/database.md](../database.md).
 | 45 | [Retrieval and access check](chat.md#45-retrieval-and-access-check) | inside flow 44 | `rag/app/answering.py` `Answerer.retrieve` |
 | 46 | [Earlier answers after access is lost](chat.md#46-earlier-answers-after-access-is-lost) | unshare, role change | `chat/domain` `HideUnreadable` |
 | 47 | [Q&A evaluation](chat.md#47-qa-evaluation) | `make rag-eval` | `rag/eval/run.py` |
+| 48 | [Self-hosted model call](inference.md#48-self-hosted-model-call) | alias `chat-selfhosted` / `embed-selfhosted` | `gateway/catalog.json`, `inference/compose.gpu.yaml` |
+| 49 | [Switch the RAG service to self-hosted models](inference.md#49-switch-the-rag-service-to-self-hosted-models) | operator changes the settings | `make rag-reindex`, `make rag-eval` |
+| 50 | [Benchmark a model server](inference.md#50-benchmark-a-model-server) | `make inference-bench` | `inference/benchmark/__main__.py` |
 
 ## Components
 
@@ -89,7 +93,7 @@ flowchart LR
     Redis[("Redis<br/>token revocation list,<br/>gateway rate limits,<br/>ingestion stream")]
     Qdrant[("Qdrant<br/>chunk vectors")]
     S3[("Object storage<br/>RustFS / Amazon S3")]
-    Local["Local models<br/>Ollama"]
+    Local["Local models<br/>Ollama (laptop),<br/>vLLM (own GPU)"]
     External["External providers<br/>NVIDIA NIM, Anthropic"]
 
     Browser -->|"JSON over HTTPS + cookies"| HTTP
