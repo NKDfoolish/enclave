@@ -123,6 +123,6 @@ NVIDIA `nemotron-3.5-bolt-e4b` first token 0.8 s; Mistral Large 4 first byte 1â€
 - Tool calling and multimodal messages (the agent, Part 7, needs tools).
 - Per-workspace token or cost budgets on top of the request rate limit.
 - Circuit breakers (skip a provider that keeps failing), caching, hedged requests.
-- Metrics and traces (OpenTelemetry, Part 9); a usage report endpoint for admins.
+- Metrics and traces (OpenTelemetry, Part 8); a usage report endpoint for admins.
 - RAG (Part 4) is the first real caller; it will choose between `embed-local` and
   `embed-nvidia` once and store the model name with every vector.

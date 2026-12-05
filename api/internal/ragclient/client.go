@@ -31,7 +31,7 @@ type Client struct {
 }
 
 // New creates a client for addr (host:port). The connection is established lazily on first call.
-// Internal traffic is plaintext for local development; TLS comes with deployment (Part 9).
+// Internal traffic is plaintext for local development; TLS comes with deployment (Part 8).
 func New(addr, serviceToken string, opts ...grpc.DialOption) (*Client, error) {
 	opts = append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, opts...)
 	conn, err := grpc.NewClient(addr, opts...)

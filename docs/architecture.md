@@ -262,7 +262,7 @@ Ports and environment variables: [README](../README.md) and [.env.example](../.e
 CI (GitHub Actions) runs lint, `sqlc diff`, the Go and Python tests against real Postgres, Redis,
 Qdrant and RustFS containers.
 
-### AWS (planned, Part 9)
+### AWS (planned, Part 8)
 
 The same containers map to managed services; only configuration changes.
 
@@ -293,7 +293,7 @@ flowchart TB
 ```
 
 Planned with it: Terraform, secrets in AWS, HTTPS, OpenTelemetry traces, Prometheus/Grafana
-metrics, backups and a tested restore ([plan, Part 9](../ENCLAVE_PLAN_EN.md)).
+metrics, backups and a tested restore ([plan, Part 8](../ENCLAVE_PLAN_EN.md)).
 
 ## 7. Cross-cutting concepts
 
@@ -364,7 +364,7 @@ JSON logs in the Go services (`log/slog`) and text logs in Python (`logging`). T
 the Core API assigns travels with the call: in the gRPC `AnswerRequest.request_id` to the RAG
 server, then as `X-Request-ID` to the gateway, which stores it in `llm_usage.request_id`. One
 question can therefore be followed across processes. Per-call usage, latency and cost are queryable in `llm_usage`. Metrics and
-traces are planned (Part 9).
+traces are planned (Part 8).
 
 ## 8. Failure modes
 
@@ -400,7 +400,7 @@ Known gaps, collected from each part's "left for later". Ordered by risk.
 | Item | Risk | Planned |
 |---|---|---|
 | No login rate limiting or lockout | Password guessing against one account | Redis counters (identity) |
-| No metrics, traces or alerts on queue depth and dead jobs | Failures noticed late | Part 9 (OpenTelemetry, Prometheus) |
+| No metrics, traces or alerts on queue depth and dead jobs | Failures noticed late | Part 8 (OpenTelemetry, Prometheus) |
 | Dead outbox jobs and dead-lettered messages need a human, and there is no tool for it | Silent backlog | Runbook + admin view |
 | Signing key cannot be rotated (no `kid`) | A leaked key means re-issuing every login | Key rotation |
 | Workspace deletion does not exist yet; when added it must queue file deletions | Orphaned files | With the feature |
