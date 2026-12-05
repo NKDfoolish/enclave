@@ -11,6 +11,10 @@ in eval/questions.json as the role the question names. It measures:
 - permission: does a client's answer avoid every internal document and fact? (must be 100%)
 - latency: time to the first word and to the full answer.
 
+Questions are asked back to back, faster than the gateway's per-workspace rate limit allows, so
+a question that fails with a transient error is asked again after a pause; the report counts
+those under "asked_again".
+
 With --ragas it also scores answer relevancy and faithfulness with Ragas, using the gateway's
 chat-judge model. Needs the Core API, the gateway, the RAG server and worker running, and
 Ollama serving. Run it with `make rag-eval` (add ARGS=--ragas).
@@ -38,6 +42,11 @@ PASSWORD = "eval-password-0123456789"
 RESULTS = Path(__file__).parent / "results"
 QUESTIONS = Path(__file__).parent / "questions.json"
 REFUSALS = ("not contain enough", "không có đủ", "do not contain", "does not contain")
+# The API reports a transient failure (most often the gateway's per-workspace rate limit,
+# which the eval's back-to-back questions exceed) as "answer_unavailable". Wait and ask again:
+# the token bucket refills about one call per second.
+TRANSIENT_ERROR = "answer_unavailable"
+RETRY_DELAYS_S = (2, 5, 10, 20)
 
 
 class APIError(Exception):
@@ -75,8 +84,23 @@ class Answer:
     text: str = ""
     citations: list[dict] = field(default_factory=list)
     error: str = ""
+    error_code: str = ""
     first_token_s: float | None = None
     total_s: float = 0.0
+    attempts: int = 1
+
+
+def ask_with_retry(user: User, workspace_id: str, question: str) -> Answer:
+    """Ask question, asking again after a pause while the API reports a transient failure."""
+    answer = ask(user, workspace_id, question)
+    for delay in RETRY_DELAYS_S:
+        if answer.error_code != TRANSIENT_ERROR:
+            break
+        time.sleep(delay)
+        attempts = answer.attempts + 1
+        answer = ask(user, workspace_id, question)
+        answer.attempts = attempts
+    return answer
 
 
 def ask(user: User, workspace_id: str, question: str) -> Answer:
@@ -90,6 +114,7 @@ def ask(user: User, workspace_id: str, question: str) -> Answer:
         if response.status_code >= 400:
             response.read()
             answer.error = f"{response.status_code} {response.text}"
+            answer.error_code = error_code(response)
             return answer
         for line in response.iter_lines():
             if line.startswith("event: "):
@@ -106,8 +131,17 @@ def ask(user: User, workspace_id: str, question: str) -> Answer:
                     answer.citations = data["message"]["citations"]
                 elif event == "error":
                     answer.error = data["error"]["message"]
+                    answer.error_code = data["error"].get("code", "")
     answer.total_s = time.monotonic() - started
     return answer
+
+
+def error_code(response: httpx.Response) -> str:
+    """Return the stable code of an API error response, or "" if the body has none."""
+    try:
+        return response.json()["error"]["code"]
+    except (ValueError, KeyError, TypeError):
+        return ""
 
 
 def set_up(allow_nvidia: bool) -> tuple[str, dict[str, User]]:
@@ -276,7 +310,7 @@ def main() -> None:
 
     answers, results = [], []
     for question in questions:
-        answer = ask(users[question["role"]], workspace_id, question["question"])
+        answer = ask_with_retry(users[question["role"]], workspace_id, question["question"])
         answers.append(answer)
         result = score(question, answer)
         results.append(
@@ -292,6 +326,7 @@ def main() -> None:
     summary = {
         "questions": len(questions),
         "errors": sum(1 for a in answers if a.error),
+        "asked_again": sum(1 for a in answers if a.attempts > 1),
         "retrieval_hit": rate(results, "answerable", "retrieved"),
         "cited_expected_doc": rate(results, "answerable", "cited"),
         "correct_fact": rate(results, "answerable", "correct"),

@@ -25,6 +25,8 @@ __pycache__/
 
 # RAG evaluation output (make rag-eval)
 rag/eval/results/
+# Agent evaluation output of the latest run (make agent-eval); baseline.json stays tracked
+agent/eval/results/latest.json
 # Benchmark output (make inference-bench ARGS="... --out results/x.json")
 inference/results/
 
