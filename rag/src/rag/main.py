@@ -7,9 +7,12 @@ import signal
 from psycopg_pool import ConnectionPool
 
 from rag import config as settings
-from rag.app.answering import Answerer
+from rag.app.answering import Answerer, Retriever
+from rag.app.library import Library
 from rag.infra.gateway import Gateway
+from rag.infra.parsing import parse_document
 from rag.infra.postgres import Documents
+from rag.infra.storage import ObjectStore
 from rag.infra.vectors import VectorStore
 from rag.transport.grpc_server import build_server
 
@@ -33,16 +36,31 @@ def main() -> None:
         config.chat_model,
         config.max_answer_tokens,
     )
+    vectors = VectorStore(config.qdrant_url, config.embedding_model)
+    documents = Documents(pool)
     answerer = Answerer(
         embedder=gateway,
         chat=gateway,
-        search=VectorStore(config.qdrant_url, config.embedding_model),
-        access=Documents(pool),
+        search=vectors,
+        access=documents,
         top_k=config.top_k,
         min_score=config.min_score,
     )
+    # The MCP tools (Part 6): the same retrieval rules, plus whole-document text from storage.
+    library = Library(
+        retriever=Retriever(gateway, vectors, documents, config.min_score),
+        documents=documents,
+        files=ObjectStore(
+            config.objectstore_endpoint,
+            config.objectstore_bucket,
+            config.objectstore_access_key,
+            config.objectstore_secret_key,
+            config.objectstore_region,
+        ),
+        parse=parse_document,
+    )
 
-    server, port = build_server(config.grpc_listen, answerer, service_token)
+    server, port = build_server(config.grpc_listen, answerer, service_token, library)
     server.start()
     log.info(
         "rag gRPC server listening on port %d (embedding %s, chat %s)",

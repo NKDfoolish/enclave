@@ -21,6 +21,7 @@ object) is described in [docs/database.md](../database.md).
 | [indexing.md](indexing.md) | RAG ingestion: from a document change to vectors in Qdrant | 37–41 |
 | [chat.md](chat.md) | Conversations, asking a question, retrieval, access after the fact | 42–47 |
 | [inference.md](inference.md) | Self-hosted models: vLLM behind the gateway, switching, benchmark | 48–50 |
+| [mcp.md](mcp.md) | MCP server: personal tokens, connecting a client, the two tools, access ending | 51–55 |
 
 ## Every flow
 
@@ -76,12 +77,19 @@ object) is described in [docs/database.md](../database.md).
 | 48 | [Self-hosted model call](inference.md#48-self-hosted-model-call) | alias `chat-selfhosted` / `embed-selfhosted` | `gateway/catalog.json`, `inference/compose.gpu.yaml` |
 | 49 | [Switch the RAG service to self-hosted models](inference.md#49-switch-the-rag-service-to-self-hosted-models) | operator changes the settings | `make rag-reindex`, `make rag-eval` |
 | 50 | [Benchmark a model server](inference.md#50-benchmark-a-model-server) | `make inference-bench` | `inference/benchmark/__main__.py` |
+| 51 | [Create, list and revoke an MCP token](mcp.md#51-create-list-and-revoke-an-mcp-token) | `POST`, `GET`, `DELETE .../mcp-tokens` | `mcpaccess/app/service.go` `CreateToken` |
+| 52 | [MCP client connects](mcp.md#52-mcp-client-connects) | every request to `/mcp` | `mcp/internal/tools/tools.go` `Verifier`, `Authenticate` |
+| 53 | [search_documents](mcp.md#53-search_documents) | MCP `tools/call` | `tools.go` `search`, `mcpaccess` `Search`, `rag/app/library.py` |
+| 54 | [get_document](mcp.md#54-get_document) | MCP `tools/call` | `tools.go` `getDocument`, `mcpaccess` `ReadDocument` |
+| 55 | [Access ends](mcp.md#55-access-ends) | revoke, policy off, removal, demotion, unshare | `mcpaccess` `Authenticate` |
 
 ## Components
 
 ```mermaid
 flowchart LR
     Browser["Browser<br/>web UI"]
+    MCPClient["MCP client<br/>Claude Desktop, IDE, agent"]
+    MCP["MCP server (Go)<br/>streamable HTTP /mcp"]
     subgraph API["Core API (Go)"]
         HTTP["HTTP handlers<br/>+ middleware"]
         Worker["Outbox worker<br/>+ upload sweep<br/>(goroutines)"]
@@ -89,7 +97,7 @@ flowchart LR
     RAG["RAG server<br/>(Python, gRPC)"]
     Ingest["RAG ingestion worker<br/>(Python)"]
     GW["LLM Gateway (Go)<br/>OpenAI-format API"]
-    PG[("Postgres<br/>users, workspaces, documents,<br/>outbox, AI settings, LLM usage,<br/>search index state, conversations")]
+    PG[("Postgres<br/>users, workspaces, documents,<br/>outbox, AI settings, LLM usage,<br/>search index state, conversations,<br/>MCP tokens")]
     Redis[("Redis<br/>token revocation list,<br/>gateway rate limits,<br/>ingestion stream")]
     Qdrant[("Qdrant<br/>chunk vectors")]
     S3[("Object storage<br/>RustFS / Amazon S3")]
@@ -97,6 +105,8 @@ flowchart LR
     External["External providers<br/>NVIDIA NIM, Anthropic"]
 
     Browser -->|"JSON over HTTPS + cookies"| HTTP
+    MCPClient -->|"MCP + member's token"| MCP
+    MCP -->|"/v1/mcp/*, same token"| HTTP
     Browser -->|"presigned PUT / GET"| S3
     HTTP --> PG
     HTTP --> Redis

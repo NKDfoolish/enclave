@@ -29,10 +29,19 @@ func (s *Service) GetAISettings(ctx context.Context, caller authn.Principal, wor
 	return settings, nil
 }
 
+// AISettingsChange is what an admin sends to change the AI policy.
+type AISettingsChange struct {
+	// ExternalProviders replaces the allowed list; empty means local providers only.
+	ExternalProviders []string
+	// MCPClientsAllowed turns MCP access on or off; nil keeps the current value.
+	MCPClientsAllowed *bool
+}
+
 // UpdateAISettings replaces the list of external providers allowed to receive the workspace's
-// content. An empty list sends everything back to local providers only. The gateway reads the
-// policy on every call, so a removal takes effect on the next model call.
-func (s *Service) UpdateAISettings(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID, rawProviders []string) (domain.AISettings, error) {
+// content and, when given, whether MCP clients may connect. An empty list sends everything back
+// to local providers only. The gateway and the MCP endpoints read the policy on every call, so
+// a removal takes effect on the next call.
+func (s *Service) UpdateAISettings(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID, change AISettingsChange) (domain.AISettings, error) {
 	membership, err := s.membership(ctx, caller, workspaceID)
 	if err != nil {
 		return domain.AISettings{}, err
@@ -41,11 +50,19 @@ func (s *Service) UpdateAISettings(ctx context.Context, caller authn.Principal, 
 		return domain.AISettings{}, domain.ErrForbidden
 	}
 
-	providers, err := parseExternalProviders(rawProviders)
+	providers, err := parseExternalProviders(change.ExternalProviders)
 	if err != nil {
 		return domain.AISettings{}, err
 	}
-	settings, err := s.repo.SaveAISettings(ctx, workspaceID, providers, caller.UserID)
+	current, err := s.repo.AISettings(ctx, workspaceID)
+	if err != nil {
+		return domain.AISettings{}, fmt.Errorf("load ai settings of workspace %s: %w", workspaceID, err)
+	}
+	next := domain.AISettings{ExternalProviders: providers, MCPClientsAllowed: current.MCPClientsAllowed}
+	if change.MCPClientsAllowed != nil {
+		next.MCPClientsAllowed = *change.MCPClientsAllowed
+	}
+	settings, err := s.repo.SaveAISettings(ctx, workspaceID, next, caller.UserID)
 	if err != nil {
 		return domain.AISettings{}, fmt.Errorf("save ai settings of workspace %s: %w", workspaceID, err)
 	}
@@ -73,4 +90,14 @@ func knownProviderNames() string {
 		names = append(names, string(provider))
 	}
 	return strings.Join(names, ", ")
+}
+
+// MCPClientsAllowed reports whether the workspace lets MCP clients connect. It checks no role:
+// the MCP access context calls it after authenticating a token, for any member.
+func (s *Service) MCPClientsAllowed(ctx context.Context, workspaceID uuid.UUID) (bool, error) {
+	settings, err := s.repo.AISettings(ctx, workspaceID)
+	if err != nil {
+		return false, fmt.Errorf("load ai settings of workspace %s: %w", workspaceID, err)
+	}
+	return settings.MCPClientsAllowed, nil
 }

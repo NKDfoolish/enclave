@@ -16,6 +16,16 @@ service RagService {
   // Answer streams an answer: first the sources found, then the text as the model writes it,
   // then which sources the answer cited.
   rpc Answer(AnswerRequest) returns (stream AnswerResponse);
+
+  // Search returns the passages most relevant to a query, after the same visibility filter and
+  // Postgres re-check as Answer, without calling a chat model. Used by the MCP server's
+  // search_documents tool.
+  rpc Search(SearchRequest) returns (SearchResponse);
+
+  // DocumentText returns a document's extracted text as sections (one per PDF page or heading).
+  // The Core API has already checked that the caller may read the document; the RAG service
+  // checks again that it belongs to the workspace, has an allowed visibility and is ready.
+  rpc DocumentText(DocumentTextRequest) returns (DocumentTextResponse);
 }
 
 message PingRequest {
@@ -78,4 +88,52 @@ message Source {
 message Done {
   // Numbers of the sources the answer cites. Empty when the answer cites none.
   repeated int32 cited = 1;
+}
+
+message SearchRequest {
+  string workspace_id = 1;
+  // Document visibilities the user may read: "internal", "client_common".
+  repeated string visibilities = 2;
+  string query = 3;
+  // Most passages to return, 1-20.
+  int32 limit = 4;
+  string request_id = 5;
+}
+
+message SearchResponse {
+  // Best match first. Empty when nothing scores above the relevance threshold.
+  repeated Passage passages = 1;
+}
+
+message Passage {
+  string document_id = 1;
+  string title = 2;
+  int32 page = 3;
+  string section = 4;
+  // The full passage text (a chunk of at most about 1,200 characters).
+  string text = 5;
+  // Cosine similarity between the query and the passage, 0-1.
+  float score = 6;
+}
+
+message DocumentTextRequest {
+  string workspace_id = 1;
+  string document_id = 2;
+  // Visibilities the caller may read; the document must have one of them.
+  repeated string visibilities = 3;
+  // Most characters to return; longer documents are cut and marked truncated.
+  int32 max_chars = 4;
+  string request_id = 5;
+}
+
+message DocumentTextResponse {
+  string title = 1;
+  repeated Section sections = 2;
+  bool truncated = 3;
+}
+
+message Section {
+  int32 page = 1;
+  string heading = 2;
+  string text = 3;
 }

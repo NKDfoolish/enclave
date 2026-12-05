@@ -43,7 +43,7 @@ type Repository interface {
 	RevokeInvitation(ctx context.Context, workspaceID, invitationID uuid.UUID, now time.Time) error
 
 	AISettings(ctx context.Context, workspaceID uuid.UUID) (domain.AISettings, error)
-	SaveAISettings(ctx context.Context, workspaceID uuid.UUID, providers []domain.ExternalProvider, updatedBy uuid.UUID) (domain.AISettings, error)
+	SaveAISettings(ctx context.Context, workspaceID uuid.UUID, settings domain.AISettings, updatedBy uuid.UUID) (domain.AISettings, error)
 }
 
 type Service struct {

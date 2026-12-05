@@ -18,15 +18,20 @@ import (
 // DefaultTimeout bounds each call so a slow RAG service cannot hang API requests.
 const DefaultTimeout = 2 * time.Second
 
+// DefaultToolTimeout bounds a search or a document read: an embedding call or a file parse.
+const DefaultToolTimeout = 30 * time.Second
+
 // DefaultAnswerTimeout bounds a whole streamed answer. Answers take long: a reasoning model
 // can think for a minute before writing.
 const DefaultAnswerTimeout = 3 * time.Minute
 
+// Client calls the RAG service with the Core API's service token.
 type Client struct {
 	serviceToken  string
 	conn          *grpc.ClientConn
 	rag           ragv1.RagServiceClient
 	timeout       time.Duration
+	toolTimeout   time.Duration
 	answerTimeout time.Duration
 }
 
@@ -42,6 +47,7 @@ func New(addr, serviceToken string, opts ...grpc.DialOption) (*Client, error) {
 		conn: conn, serviceToken: serviceToken,
 		rag:           ragv1.NewRagServiceClient(conn),
 		timeout:       DefaultTimeout,
+		toolTimeout:   DefaultToolTimeout,
 		answerTimeout: DefaultAnswerTimeout,
 	}, nil
 }
@@ -86,4 +92,30 @@ func (c *Client) Answer(ctx context.Context, req *ragv1.AnswerRequest, onRespons
 			return err
 		}
 	}
+}
+
+// Search returns the passages the RAG service finds for req, best first.
+func (c *Client) Search(ctx context.Context, req *ragv1.SearchRequest) (*ragv1.SearchResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.toolTimeout)
+	defer cancel()
+
+	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+c.serviceToken)
+	resp, err := c.rag.Search(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("rag search: %w", err)
+	}
+	return resp, nil
+}
+
+// DocumentText returns the extracted text of the document in req.
+func (c *Client) DocumentText(ctx context.Context, req *ragv1.DocumentTextRequest) (*ragv1.DocumentTextResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.toolTimeout)
+	defer cancel()
+
+	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+c.serviceToken)
+	resp, err := c.rag.DocumentText(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("rag document text: %w", err)
+	}
+	return resp, nil
 }

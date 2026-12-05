@@ -88,6 +88,24 @@
         </div>
       </div>
 
+      <div id="mcp-panel">
+        <h3>MCP access tokens</h3>
+        <p class="muted">
+          A token lets an MCP client search and read this workspace's documents as you, with
+          your role. It works only while an admin allows MCP clients. Keep it secret.
+        </p>
+        <form id="mcp-token-form" class="inline">
+          <label>Name <input name="name" maxlength="100" placeholder="Claude Desktop on laptop" required></label>
+          <label>Expires in (days) <input name="days" type="number" min="1" max="90" value="30"></label>
+          <button type="submit">Create token</button>
+        </form>
+        <p id="mcp-token-new" hidden>
+          Copy this token now; it is shown only once:<br>
+          <code id="mcp-token-secret"></code>
+        </p>
+        <ul id="mcp-token-list" class="list"></ul>
+      </div>
+
       <div id="members-panel" hidden>
         <h3>Members</h3>
         <table>
@@ -104,6 +122,11 @@
         </p>
         <form id="ai-settings-form">
           <fieldset id="ai-provider-options" class="inline"></fieldset>
+          <p class="muted">
+            MCP clients (Claude Desktop, an IDE, the agent) can search and read documents with a
+            member's personal token, never beyond that member's own access.
+          </p>
+          <label><input id="ai-mcp-allowed" type="checkbox"> Allow MCP clients</label>
           <button id="ai-settings-save" type="submit">Save</button>
         </form>
       </div>

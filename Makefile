@@ -81,7 +81,7 @@ test-db: ## Create the enclave_test database if missing and migrate it
 	$(GOOSE) -dir $(MIGRATIONS_DIR) postgres "$(TEST_DATABASE_URL)" up
 
 ##@ Code
-.PHONY: proto sqlc setup lint fmt test smoke bench-gateway run-api run-rag run-rag-worker run-gateway rag-reindex rag-eval inference-bench
+.PHONY: proto sqlc setup lint fmt test smoke bench-gateway run-api run-rag run-rag-worker run-gateway run-mcp rag-reindex rag-eval inference-bench
 proto: ## Lint protos and regenerate Go and Python code
 	buf lint
 	buf generate
@@ -96,7 +96,7 @@ setup: ## Install Python dependencies
 lint: ## Lint Go, Python and protos
 	buf lint
 	$(GOLANGCI_LINT) run ./...
-	go run ./scripts/doccheck api gateway internal web scripts
+	go run ./scripts/doccheck api gateway mcp internal web scripts
 	cd rag && uv run ruff check . && uv run ruff format --check .
 	cd inference && uv run ruff check . && uv run ruff format --check .
 	python3 scripts/pydoccheck.py rag/src rag/eval inference/benchmark
@@ -137,3 +137,6 @@ run-api: ## Run the Core API
 
 run-gateway: ## Run the LLM Gateway (start `ollama serve` for local models)
 	go run ./gateway/cmd/gateway
+
+run-mcp: ## Run the MCP server (clients connect to http://localhost:8070/mcp)
+	go run ./mcp/cmd/mcp

@@ -9,6 +9,7 @@ how they depend on each other, and the domain model they share. For the layering
 - [3. Shared Go platform](#3-shared-go-platform)
 - [4. LLM Gateway](#4-llm-gateway)
 - [5. RAG service](#5-rag-service)
+- [5a. MCP server](#5a-mcp-server)
 - [6. Domain model](#6-domain-model)
 - [7. Contracts between services](#7-contracts-between-services)
 
@@ -46,7 +47,7 @@ an adapter (e.g. RustFS → S3) touches only `infra` and `cmd`.
 
 ## 2. Core API
 
-`api/`. One process, four bounded contexts plus shared helpers. Wiring: `api/cmd/api/main.go`;
+`api/`. One process, five bounded contexts plus shared helpers. Wiring: `api/cmd/api/main.go`;
 every route: `api/cmd/api/routes.go`.
 
 ```mermaid
@@ -78,6 +79,11 @@ flowchart TB
         chA["app.Service<br/>Start, Get, Ask"]
         chI["infra<br/>Postgres · Answerer (gRPC)"]
     end
+    subgraph mcpaccess ["mcpaccess"]
+        mcT["transport<br/>mcp-tokens (cookie),<br/>/v1/mcp/* (MCP token)"]
+        mcA["app.Service<br/>CreateToken, ListTokens, RevokeToken,<br/>Authenticate, Search, ReadDocument"]
+        mcI["infra<br/>Postgres tokens · Library (gRPC)"]
+    end
 
     bg["Background goroutines<br/>outbox.Worker · upload sweep ticker"]
     ragc["ragclient<br/>gRPC client + service token"]
@@ -88,11 +94,17 @@ flowchart TB
     mux --> idT
     mux --> auth
     auth --> wsT & docT & chT
+    auth --> mcT
+    mux -->|"/v1/mcp/* (own bearer check)"| mcT
     auth -->|"Authenticate"| idA
     idT --> idA --> idI
     wsT --> wsA --> wsI
     docT --> docA --> docI
     chT --> chA --> chI
+    mcT --> mcA --> mcI
+    mcA -->|"Memberships.MemberRole,<br/>Policies.MCPClientsAllowed"| wsA
+    mcA -->|"Documents.GetDocument"| docA
+    mcI --> ragc
     docA -->|"Memberships.MemberRole"| wsA
     chA -->|"Memberships.MemberRole"| wsA
     chA -->|"Documents.Readable"| docA
@@ -107,6 +119,7 @@ flowchart TB
 | `workspace` | workspaces, memberships, invitations, AI settings | — | roles, last admin, invitation lifecycle; **the** answer to "what is this caller's role here?" |
 | `document` | documents, stored files, index sync | `workspace` (role) | who may see or change a document; status machine; outbox jobs ([ADR 0003](adr/0003-document-storage.md)) |
 | `chat` | conversations, messages | `workspace` (role), `document` (readable now?), RAG (answers) | owner-only conversations, hiding answers whose sources became unreadable ([ADR 0005](adr/0005-rag-and-qa.md)) |
+| `mcpaccess` | MCP tokens | `workspace` (role, MCP policy), `document` (may this member read it?), RAG (search, document text) | owner-only tokens; token → member's *current* role on every call; policy checked on every call ([ADR 0008](adr/0008-mcp-server.md)) |
 
 Contexts never read each other's tables. When `chat` needs to know whether a document is still
 readable it calls `document/app.Readable` through its own one-method interface `Documents`.
@@ -118,7 +131,7 @@ Other packages in `api/internal/`:
 | `authn` | The `Principal` (user ID, email) put in the request context by `RequireAuth`; shared by every context. |
 | `config` | Reads and validates every `API_*` setting at startup, reporting all problems at once. |
 | `diagnostics` | `/healthz` and the debug RAG ping. |
-| `ragclient` | gRPC client for `rag.v1.RagService` with the service token and deadlines. |
+| `ragclient` | gRPC client for `rag.v1.RagService` with the service token and deadlines (`Answer` streams; `Search` and `DocumentText` get a 30 s deadline). |
 
 ## 3. Shared Go platform
 
@@ -127,14 +140,14 @@ service needs it.
 
 | Package | Purpose | Used by |
 |---|---|---|
-| `httpserver` | Middleware chain, `ReadJSON`, `WriteJSON`, `WriteError`, graceful `Run` | Core API, gateway |
+| `httpserver` | Middleware chain, `ReadJSON`, `WriteJSON`, `WriteError`, graceful `Run` | Core API, gateway, MCP server |
 | `postgres` | Opens the pgx pool; recognises Postgres errors (unique violation, ...) for infra to translate | Core API, gateway |
 | `redis` | Opens the go-redis client for short-lived shared state | Core API, gateway |
 | `outbox` | `Enqueue(tx, job)` and the leasing `Worker` ([flow 27](flows/outbox.md)) | Core API |
 | `objectstore` | S3 client: presign PUT/GET, HEAD, GET, DELETE | Core API |
-| `securetoken` | Random token + SHA-256 hash (invitation links) | Core API |
+| `securetoken` | Random token + SHA-256 hash (invitation links, MCP tokens) | Core API |
 | `email` | Normalise and validate an address | Core API |
-| `env` | Reads environment variables and collects every problem, so startup reports all of them at once | both configs |
+| `env` | Reads environment variables and collects every problem, so startup reports all of them at once | every service's config |
 | `testenv` | Gives integration tests the real Postgres, Redis and storage from `TEST_*` variables; skips locally if missing, fails in CI | integration tests |
 
 ## 4. LLM Gateway
@@ -201,11 +214,13 @@ flowchart TB
         reindex["reindex.py<br/>queue every ready document"]
     end
     subgraph transport ["transport"]
-        grpc["grpc_server.RagService<br/>Ping, Answer (stream)<br/>service-token check"]
+        grpc["grpc_server.RagService<br/>Ping, Answer (stream),<br/>Search, DocumentText<br/>service-token check"]
     end
     subgraph app ["app"]
         answerer["Answerer<br/>retrieve → number sources<br/>→ stream answer → cited numbers"]
         indexer["Indexer.sync<br/>reconcile one document"]
+        retriever["Retriever.passages<br/>embed → search → threshold<br/>→ Postgres re-check"]
+        library["Library<br/>search, document_text<br/>(MCP tools)"]
     end
     subgraph domain ["domain"]
         dAns["answer.py<br/>Passage, Source, Turn,<br/>build_messages, cited_numbers"]
@@ -222,20 +237,56 @@ flowchart TB
     end
 
     main --> grpc --> answerer
+    grpc --> library
+    answerer --> retriever
+    library --> retriever
+    library -->|"DocumentRecords, FileSource, parse"| pgR & st
     worker --> q
     worker --> indexer
     reindex --> q
     answerer --> dAns
     indexer --> dChunk & dDoc
-    answerer -->|"Embedder, ChatModel"| gwc
-    answerer -->|"PassageSearch"| vec
-    answerer -->|"AccessCheck"| pgR
+    answerer -->|"ChatModel"| gwc
+    retriever -->|"Embedder"| gwc
+    retriever -->|"PassageSearch"| vec
+    retriever -->|"AccessCheck"| pgR
     indexer -->|"DocumentSource"| pgR
     indexer -->|"FileSource"| st
     indexer -->|"parse"| parse
     indexer -->|"Embedder"| gwc
     indexer -->|"ChunkIndex"| vec
 ```
+
+## 5a. MCP server
+
+`mcp/` (Part 6, [ADR 0008](adr/0008-mcp-server.md)). A thin Go process with no state and no
+credentials: it speaks MCP to clients and forwards each call, with the client's own token, to the
+Core API's `/v1/mcp/*` endpoints.
+
+```mermaid
+flowchart LR
+    client["MCP client"]
+    subgraph mcp ["mcp/ (Go)"]
+        mw["httpserver middleware<br/>RequestID → forwardRequestID<br/>→ AccessLog → Recover"]
+        bearer["auth.RequireBearerToken<br/>(MCP SDK)"]
+        verifier["tools.Verifier<br/>GET /v1/mcp/session"]
+        stream["mcp.StreamableHTTPHandler<br/>stateless"]
+        server["mcp.Server<br/>search_documents, get_document<br/>(tools.toolset)"]
+        core["coreapi.Client<br/>HTTP, forwards Bearer + X-Request-ID"]
+    end
+    api["Core API<br/>mcpaccess"]
+
+    client -->|"POST /mcp"| mw --> bearer
+    bearer --> verifier --> core
+    bearer --> stream --> server --> core
+    core --> api
+```
+
+| Package | Purpose |
+|---|---|
+| `mcp/cmd/mcp` | Config (`MCP_*`), routes (`/mcp`, `/healthz`), graceful shutdown. The composition root. |
+| `mcp/internal/tools` | The MCP server: tool definitions with JSON schemas from Go structs, the token verifier, mapping Core API errors to tool errors (`isError`) the model can read, one log line per call without arguments. Declares the `Core` interface it needs. |
+| `mcp/internal/coreapi` | HTTP client for `/v1/mcp/*`: one request per call, the caller's token, a size limit on responses, Core API error bodies turned into `APIError`. |
 
 ## 6. Domain model
 
@@ -275,6 +326,13 @@ classDiagram
     }
     class AISettings {
         externalProviders[]
+        mcpClientsAllowed
+    }
+    class MCPToken {
+        name
+        expiresAt
+        revokedAt
+        lastUsedAt
     }
     class Document {
         title
@@ -329,6 +387,7 @@ classDiagram
     Membership --> Role
     Workspace "1" -- "*" Invitation
     Workspace "1" -- "0..1" AISettings
+    Membership "1" -- "*" MCPToken : acts as (≤ 5 live)
     Workspace "1" -- "*" Document
     Document --> Visibility
     Document --> Status
@@ -349,13 +408,17 @@ Invariants worth knowing:
 - A conversation is visible to its owner only. An answer is `hidden` for a reader who cannot read
   every document in its `sourceDocumentIDs` now.
 - A chunk belongs to exactly one embedding model's collection; chunks of two models are never mixed.
+- An MCP token works only while it is live, its owner is still a member, and the workspace allows
+  MCP clients; it carries no role of its own.
 
 ## 7. Contracts between services
 
 | From → to | Contract | Defined in |
 |---|---|---|
 | Browser → Core API | REST + JSON, cookies, SSE for answers | [README endpoint table](../README.md#core-api-endpoints), [conventions](conventions.md#http-api) |
-| Core API → RAG server | gRPC `enclave.rag.v1.RagService` (`Ping`, `Answer` server stream) | [`proto/enclave/rag/v1/rag.proto`](../proto/enclave/rag/v1/rag.proto) (`make proto`) |
+| MCP client → MCP server | MCP over streamable HTTP at `/mcp`, `Authorization: Bearer enc_mcp_...`; tools `search_documents`, `get_document` | [ADR 0008](adr/0008-mcp-server.md), [mcp/README.md](../mcp/README.md) |
+| MCP server → Core API | REST + JSON `/v1/mcp/session`, `/v1/mcp/search`, `/v1/mcp/documents/{id}` with the member's token | [MCP flows](flows/mcp.md) |
+| Core API → RAG server | gRPC `enclave.rag.v1.RagService` (`Ping`, `Answer` server stream, `Search`, `DocumentText`) | [`proto/enclave/rag/v1/rag.proto`](../proto/enclave/rag/v1/rag.proto) (`make proto`) |
 | RAG → Gateway | OpenAI-format HTTP: `/v1/chat/completions`, `/v1/embeddings`, `/v1/models`; headers `Authorization`, `X-Enclave-Workspace-ID`, `X-Request-ID` | [ADR 0004](adr/0004-llm-gateway.md), [gateway flows](flows/gateway.md) |
 | Core API → ingestion worker | Redis Stream `rag:ingest`, one field `document_id` | [database.md › Redis](database.md#redis) |
 | Gateway → providers | OpenAI chat/embeddings wire format (Ollama, vLLM, NVIDIA); Anthropic Messages API via SDK | `gateway/internal/llm/infra/{openai,anthropic}` |

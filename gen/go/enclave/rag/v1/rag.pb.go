@@ -530,6 +530,413 @@ func (x *Done) GetCited() []int32 {
 	return nil
 }
 
+type SearchRequest struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	// Document visibilities the user may read: "internal", "client_common".
+	Visibilities []string `protobuf:"bytes,2,rep,name=visibilities,proto3" json:"visibilities,omitempty"`
+	Query        string   `protobuf:"bytes,3,opt,name=query,proto3" json:"query,omitempty"`
+	// Most passages to return, 1-20.
+	Limit         int32  `protobuf:"varint,4,opt,name=limit,proto3" json:"limit,omitempty"`
+	RequestId     string `protobuf:"bytes,5,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SearchRequest) Reset() {
+	*x = SearchRequest{}
+	mi := &file_enclave_rag_v1_rag_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SearchRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SearchRequest) ProtoMessage() {}
+
+func (x *SearchRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_enclave_rag_v1_rag_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SearchRequest.ProtoReflect.Descriptor instead.
+func (*SearchRequest) Descriptor() ([]byte, []int) {
+	return file_enclave_rag_v1_rag_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *SearchRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *SearchRequest) GetVisibilities() []string {
+	if x != nil {
+		return x.Visibilities
+	}
+	return nil
+}
+
+func (x *SearchRequest) GetQuery() string {
+	if x != nil {
+		return x.Query
+	}
+	return ""
+}
+
+func (x *SearchRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *SearchRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+type SearchResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Best match first. Empty when nothing scores above the relevance threshold.
+	Passages      []*Passage `protobuf:"bytes,1,rep,name=passages,proto3" json:"passages,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SearchResponse) Reset() {
+	*x = SearchResponse{}
+	mi := &file_enclave_rag_v1_rag_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SearchResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SearchResponse) ProtoMessage() {}
+
+func (x *SearchResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_enclave_rag_v1_rag_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SearchResponse.ProtoReflect.Descriptor instead.
+func (*SearchResponse) Descriptor() ([]byte, []int) {
+	return file_enclave_rag_v1_rag_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *SearchResponse) GetPassages() []*Passage {
+	if x != nil {
+		return x.Passages
+	}
+	return nil
+}
+
+type Passage struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	DocumentId string                 `protobuf:"bytes,1,opt,name=document_id,json=documentId,proto3" json:"document_id,omitempty"`
+	Title      string                 `protobuf:"bytes,2,opt,name=title,proto3" json:"title,omitempty"`
+	Page       int32                  `protobuf:"varint,3,opt,name=page,proto3" json:"page,omitempty"`
+	Section    string                 `protobuf:"bytes,4,opt,name=section,proto3" json:"section,omitempty"`
+	// The full passage text (a chunk of at most about 1,200 characters).
+	Text string `protobuf:"bytes,5,opt,name=text,proto3" json:"text,omitempty"`
+	// Cosine similarity between the query and the passage, 0-1.
+	Score         float32 `protobuf:"fixed32,6,opt,name=score,proto3" json:"score,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Passage) Reset() {
+	*x = Passage{}
+	mi := &file_enclave_rag_v1_rag_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Passage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Passage) ProtoMessage() {}
+
+func (x *Passage) ProtoReflect() protoreflect.Message {
+	mi := &file_enclave_rag_v1_rag_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Passage.ProtoReflect.Descriptor instead.
+func (*Passage) Descriptor() ([]byte, []int) {
+	return file_enclave_rag_v1_rag_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *Passage) GetDocumentId() string {
+	if x != nil {
+		return x.DocumentId
+	}
+	return ""
+}
+
+func (x *Passage) GetTitle() string {
+	if x != nil {
+		return x.Title
+	}
+	return ""
+}
+
+func (x *Passage) GetPage() int32 {
+	if x != nil {
+		return x.Page
+	}
+	return 0
+}
+
+func (x *Passage) GetSection() string {
+	if x != nil {
+		return x.Section
+	}
+	return ""
+}
+
+func (x *Passage) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *Passage) GetScore() float32 {
+	if x != nil {
+		return x.Score
+	}
+	return 0
+}
+
+type DocumentTextRequest struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	WorkspaceId string                 `protobuf:"bytes,1,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
+	DocumentId  string                 `protobuf:"bytes,2,opt,name=document_id,json=documentId,proto3" json:"document_id,omitempty"`
+	// Visibilities the caller may read; the document must have one of them.
+	Visibilities []string `protobuf:"bytes,3,rep,name=visibilities,proto3" json:"visibilities,omitempty"`
+	// Most characters to return; longer documents are cut and marked truncated.
+	MaxChars      int32  `protobuf:"varint,4,opt,name=max_chars,json=maxChars,proto3" json:"max_chars,omitempty"`
+	RequestId     string `protobuf:"bytes,5,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DocumentTextRequest) Reset() {
+	*x = DocumentTextRequest{}
+	mi := &file_enclave_rag_v1_rag_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DocumentTextRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DocumentTextRequest) ProtoMessage() {}
+
+func (x *DocumentTextRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_enclave_rag_v1_rag_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DocumentTextRequest.ProtoReflect.Descriptor instead.
+func (*DocumentTextRequest) Descriptor() ([]byte, []int) {
+	return file_enclave_rag_v1_rag_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *DocumentTextRequest) GetWorkspaceId() string {
+	if x != nil {
+		return x.WorkspaceId
+	}
+	return ""
+}
+
+func (x *DocumentTextRequest) GetDocumentId() string {
+	if x != nil {
+		return x.DocumentId
+	}
+	return ""
+}
+
+func (x *DocumentTextRequest) GetVisibilities() []string {
+	if x != nil {
+		return x.Visibilities
+	}
+	return nil
+}
+
+func (x *DocumentTextRequest) GetMaxChars() int32 {
+	if x != nil {
+		return x.MaxChars
+	}
+	return 0
+}
+
+func (x *DocumentTextRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+type DocumentTextResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Title         string                 `protobuf:"bytes,1,opt,name=title,proto3" json:"title,omitempty"`
+	Sections      []*Section             `protobuf:"bytes,2,rep,name=sections,proto3" json:"sections,omitempty"`
+	Truncated     bool                   `protobuf:"varint,3,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DocumentTextResponse) Reset() {
+	*x = DocumentTextResponse{}
+	mi := &file_enclave_rag_v1_rag_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DocumentTextResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DocumentTextResponse) ProtoMessage() {}
+
+func (x *DocumentTextResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_enclave_rag_v1_rag_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DocumentTextResponse.ProtoReflect.Descriptor instead.
+func (*DocumentTextResponse) Descriptor() ([]byte, []int) {
+	return file_enclave_rag_v1_rag_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *DocumentTextResponse) GetTitle() string {
+	if x != nil {
+		return x.Title
+	}
+	return ""
+}
+
+func (x *DocumentTextResponse) GetSections() []*Section {
+	if x != nil {
+		return x.Sections
+	}
+	return nil
+}
+
+func (x *DocumentTextResponse) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
+type Section struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Page          int32                  `protobuf:"varint,1,opt,name=page,proto3" json:"page,omitempty"`
+	Heading       string                 `protobuf:"bytes,2,opt,name=heading,proto3" json:"heading,omitempty"`
+	Text          string                 `protobuf:"bytes,3,opt,name=text,proto3" json:"text,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Section) Reset() {
+	*x = Section{}
+	mi := &file_enclave_rag_v1_rag_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Section) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Section) ProtoMessage() {}
+
+func (x *Section) ProtoReflect() protoreflect.Message {
+	mi := &file_enclave_rag_v1_rag_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Section.ProtoReflect.Descriptor instead.
+func (*Section) Descriptor() ([]byte, []int) {
+	return file_enclave_rag_v1_rag_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *Section) GetPage() int32 {
+	if x != nil {
+		return x.Page
+	}
+	return 0
+}
+
+func (x *Section) GetHeading() string {
+	if x != nil {
+		return x.Heading
+	}
+	return ""
+}
+
+func (x *Section) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
 var File_enclave_rag_v1_rag_proto protoreflect.FileDescriptor
 
 const file_enclave_rag_v1_rag_proto_rawDesc = "" +
@@ -566,11 +973,46 @@ const file_enclave_rag_v1_rag_proto_rawDesc = "" +
 	"\asection\x18\x05 \x01(\tR\asection\x12\x18\n" +
 	"\asnippet\x18\x06 \x01(\tR\asnippet\"\x1c\n" +
 	"\x04Done\x12\x14\n" +
-	"\x05cited\x18\x01 \x03(\x05R\x05cited2\x9a\x01\n" +
+	"\x05cited\x18\x01 \x03(\x05R\x05cited\"\xa1\x01\n" +
+	"\rSearchRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\"\n" +
+	"\fvisibilities\x18\x02 \x03(\tR\fvisibilities\x12\x14\n" +
+	"\x05query\x18\x03 \x01(\tR\x05query\x12\x14\n" +
+	"\x05limit\x18\x04 \x01(\x05R\x05limit\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x05 \x01(\tR\trequestId\"E\n" +
+	"\x0eSearchResponse\x123\n" +
+	"\bpassages\x18\x01 \x03(\v2\x17.enclave.rag.v1.PassageR\bpassages\"\x98\x01\n" +
+	"\aPassage\x12\x1f\n" +
+	"\vdocument_id\x18\x01 \x01(\tR\n" +
+	"documentId\x12\x14\n" +
+	"\x05title\x18\x02 \x01(\tR\x05title\x12\x12\n" +
+	"\x04page\x18\x03 \x01(\x05R\x04page\x12\x18\n" +
+	"\asection\x18\x04 \x01(\tR\asection\x12\x12\n" +
+	"\x04text\x18\x05 \x01(\tR\x04text\x12\x14\n" +
+	"\x05score\x18\x06 \x01(\x02R\x05score\"\xb9\x01\n" +
+	"\x13DocumentTextRequest\x12!\n" +
+	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\x1f\n" +
+	"\vdocument_id\x18\x02 \x01(\tR\n" +
+	"documentId\x12\"\n" +
+	"\fvisibilities\x18\x03 \x03(\tR\fvisibilities\x12\x1b\n" +
+	"\tmax_chars\x18\x04 \x01(\x05R\bmaxChars\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x05 \x01(\tR\trequestId\"\x7f\n" +
+	"\x14DocumentTextResponse\x12\x14\n" +
+	"\x05title\x18\x01 \x01(\tR\x05title\x123\n" +
+	"\bsections\x18\x02 \x03(\v2\x17.enclave.rag.v1.SectionR\bsections\x12\x1c\n" +
+	"\ttruncated\x18\x03 \x01(\bR\ttruncated\"K\n" +
+	"\aSection\x12\x12\n" +
+	"\x04page\x18\x01 \x01(\x05R\x04page\x12\x18\n" +
+	"\aheading\x18\x02 \x01(\tR\aheading\x12\x12\n" +
+	"\x04text\x18\x03 \x01(\tR\x04text2\xbe\x02\n" +
 	"\n" +
 	"RagService\x12A\n" +
 	"\x04Ping\x12\x1b.enclave.rag.v1.PingRequest\x1a\x1c.enclave.rag.v1.PingResponse\x12I\n" +
-	"\x06Answer\x12\x1d.enclave.rag.v1.AnswerRequest\x1a\x1e.enclave.rag.v1.AnswerResponse0\x01B%Z#enclave/gen/go/enclave/rag/v1;ragv1b\x06proto3"
+	"\x06Answer\x12\x1d.enclave.rag.v1.AnswerRequest\x1a\x1e.enclave.rag.v1.AnswerResponse0\x01\x12G\n" +
+	"\x06Search\x12\x1d.enclave.rag.v1.SearchRequest\x1a\x1e.enclave.rag.v1.SearchResponse\x12Y\n" +
+	"\fDocumentText\x12#.enclave.rag.v1.DocumentTextRequest\x1a$.enclave.rag.v1.DocumentTextResponseB%Z#enclave/gen/go/enclave/rag/v1;ragv1b\x06proto3"
 
 var (
 	file_enclave_rag_v1_rag_proto_rawDescOnce sync.Once
@@ -584,31 +1026,43 @@ func file_enclave_rag_v1_rag_proto_rawDescGZIP() []byte {
 	return file_enclave_rag_v1_rag_proto_rawDescData
 }
 
-var file_enclave_rag_v1_rag_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_enclave_rag_v1_rag_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_enclave_rag_v1_rag_proto_goTypes = []any{
-	(*PingRequest)(nil),    // 0: enclave.rag.v1.PingRequest
-	(*PingResponse)(nil),   // 1: enclave.rag.v1.PingResponse
-	(*AnswerRequest)(nil),  // 2: enclave.rag.v1.AnswerRequest
-	(*Turn)(nil),           // 3: enclave.rag.v1.Turn
-	(*AnswerResponse)(nil), // 4: enclave.rag.v1.AnswerResponse
-	(*Sources)(nil),        // 5: enclave.rag.v1.Sources
-	(*Source)(nil),         // 6: enclave.rag.v1.Source
-	(*Done)(nil),           // 7: enclave.rag.v1.Done
+	(*PingRequest)(nil),          // 0: enclave.rag.v1.PingRequest
+	(*PingResponse)(nil),         // 1: enclave.rag.v1.PingResponse
+	(*AnswerRequest)(nil),        // 2: enclave.rag.v1.AnswerRequest
+	(*Turn)(nil),                 // 3: enclave.rag.v1.Turn
+	(*AnswerResponse)(nil),       // 4: enclave.rag.v1.AnswerResponse
+	(*Sources)(nil),              // 5: enclave.rag.v1.Sources
+	(*Source)(nil),               // 6: enclave.rag.v1.Source
+	(*Done)(nil),                 // 7: enclave.rag.v1.Done
+	(*SearchRequest)(nil),        // 8: enclave.rag.v1.SearchRequest
+	(*SearchResponse)(nil),       // 9: enclave.rag.v1.SearchResponse
+	(*Passage)(nil),              // 10: enclave.rag.v1.Passage
+	(*DocumentTextRequest)(nil),  // 11: enclave.rag.v1.DocumentTextRequest
+	(*DocumentTextResponse)(nil), // 12: enclave.rag.v1.DocumentTextResponse
+	(*Section)(nil),              // 13: enclave.rag.v1.Section
 }
 var file_enclave_rag_v1_rag_proto_depIdxs = []int32{
-	3, // 0: enclave.rag.v1.AnswerRequest.history:type_name -> enclave.rag.v1.Turn
-	5, // 1: enclave.rag.v1.AnswerResponse.sources:type_name -> enclave.rag.v1.Sources
-	7, // 2: enclave.rag.v1.AnswerResponse.done:type_name -> enclave.rag.v1.Done
-	6, // 3: enclave.rag.v1.Sources.sources:type_name -> enclave.rag.v1.Source
-	0, // 4: enclave.rag.v1.RagService.Ping:input_type -> enclave.rag.v1.PingRequest
-	2, // 5: enclave.rag.v1.RagService.Answer:input_type -> enclave.rag.v1.AnswerRequest
-	1, // 6: enclave.rag.v1.RagService.Ping:output_type -> enclave.rag.v1.PingResponse
-	4, // 7: enclave.rag.v1.RagService.Answer:output_type -> enclave.rag.v1.AnswerResponse
-	6, // [6:8] is the sub-list for method output_type
-	4, // [4:6] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	3,  // 0: enclave.rag.v1.AnswerRequest.history:type_name -> enclave.rag.v1.Turn
+	5,  // 1: enclave.rag.v1.AnswerResponse.sources:type_name -> enclave.rag.v1.Sources
+	7,  // 2: enclave.rag.v1.AnswerResponse.done:type_name -> enclave.rag.v1.Done
+	6,  // 3: enclave.rag.v1.Sources.sources:type_name -> enclave.rag.v1.Source
+	10, // 4: enclave.rag.v1.SearchResponse.passages:type_name -> enclave.rag.v1.Passage
+	13, // 5: enclave.rag.v1.DocumentTextResponse.sections:type_name -> enclave.rag.v1.Section
+	0,  // 6: enclave.rag.v1.RagService.Ping:input_type -> enclave.rag.v1.PingRequest
+	2,  // 7: enclave.rag.v1.RagService.Answer:input_type -> enclave.rag.v1.AnswerRequest
+	8,  // 8: enclave.rag.v1.RagService.Search:input_type -> enclave.rag.v1.SearchRequest
+	11, // 9: enclave.rag.v1.RagService.DocumentText:input_type -> enclave.rag.v1.DocumentTextRequest
+	1,  // 10: enclave.rag.v1.RagService.Ping:output_type -> enclave.rag.v1.PingResponse
+	4,  // 11: enclave.rag.v1.RagService.Answer:output_type -> enclave.rag.v1.AnswerResponse
+	9,  // 12: enclave.rag.v1.RagService.Search:output_type -> enclave.rag.v1.SearchResponse
+	12, // 13: enclave.rag.v1.RagService.DocumentText:output_type -> enclave.rag.v1.DocumentTextResponse
+	10, // [10:14] is the sub-list for method output_type
+	6,  // [6:10] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_enclave_rag_v1_rag_proto_init() }
@@ -627,7 +1081,7 @@ func file_enclave_rag_v1_rag_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_enclave_rag_v1_rag_proto_rawDesc), len(file_enclave_rag_v1_rag_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

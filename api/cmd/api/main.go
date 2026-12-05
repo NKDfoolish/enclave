@@ -20,6 +20,8 @@ import (
 	documentinfra "enclave/api/internal/document/infra"
 	identityapp "enclave/api/internal/identity/app"
 	identityinfra "enclave/api/internal/identity/infra"
+	mcpaccessapp "enclave/api/internal/mcpaccess/app"
+	mcpaccessinfra "enclave/api/internal/mcpaccess/infra"
 	"enclave/api/internal/ragclient"
 	workspaceapp "enclave/api/internal/workspace/app"
 	workspaceinfra "enclave/api/internal/workspace/infra"
@@ -95,7 +97,9 @@ func run(logger *slog.Logger) error {
 		workspace: workspaces,
 		document:  documents,
 		chat:      chatapp.NewService(workspaces, documents, chatinfra.NewAnswerer(rag), chatinfra.NewRepository(pool)),
-		rag:       rag,
+		mcpaccess: mcpaccessapp.NewService(workspaces, workspaces, documents,
+			mcpaccessinfra.NewLibrary(rag), mcpaccessinfra.NewRepository(pool)),
+		rag: rag,
 	}
 
 	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

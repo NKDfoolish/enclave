@@ -8,7 +8,7 @@ A private document workspace: businesses keep a document library, share selected
 
 | Path | What it is | Status |
 |---|---|---|
-| `api/` | Core API (Go): accounts, JWT auth, workspaces, roles, document library, AI settings, conversations. Layout: [ADR 0001](docs/adr/0001-go-code-structure.md) | Part 4 |
+| `api/` | Core API (Go): accounts, JWT auth, workspaces, roles, document library, AI settings, conversations, MCP access tokens. Layout: [ADR 0001](docs/adr/0001-go-code-structure.md) | Part 6 |
 | `gateway/` | LLM Gateway (Go): OpenAI-format chat and embeddings over Ollama, NVIDIA NIM and Anthropic, with fallback, rate limits and usage accounting. [ADR 0004](docs/adr/0004-llm-gateway.md) | Part 3 |
 | `internal/platform/` | Go plumbing shared by the services (HTTP server, Postgres, Redis, config, ...) | |
 | `migrations/` | SQL migrations for the shared Postgres database (goose) | |
@@ -18,7 +18,8 @@ A private document workspace: businesses keep a document library, share selected
 | `*/infra/db/` | Typed queries generated from `infra/queries.sql` (`make sqlc`, committed). [ADR 0006](docs/adr/0006-sqlc-for-data-access.md) | |
 | `web/` | Browser UI (plain HTML/JS, embedded in the API binary) | Part 4 |
 | `inference/` | Self-hosted models: vLLM compose file for a GPU host, and a benchmark for any OpenAI-compatible server. [ADR 0007](docs/adr/0007-self-hosted-inference.md), [runbook](inference/README.md) | Part 5 (GPU run pending) |
-| `mcp/`, `agent/`, `infra/` | Later parts | Not started |
+| `mcp/` | MCP server (Go, official SDK): `search_documents` and `get_document` for MCP clients, with a member's personal token. [ADR 0008](docs/adr/0008-mcp-server.md), [README](mcp/README.md) | Part 6 |
+| `agent/`, `infra/` | Later parts | Not started |
 
 Go services share one module at the repo root (`go.mod`).
 
@@ -60,6 +61,13 @@ Upload a document, wait until its status says "searchable", then ask in "Ask the
 Ragas scores); `make rag-reindex` re-queues every document after changing the embedding model.
 `make inference-bench` measures a model server (vLLM on a GPU, or Ollama as a stand-in); see
 [inference/README.md](inference/README.md).
+
+### MCP clients
+
+`make run-mcp` starts the MCP server on `:8070`. An admin ticks "Allow MCP clients" in the
+workspace's AI settings, a member creates a token under "MCP access tokens", and any MCP client
+connects to `http://localhost:8070/mcp` with `Authorization: Bearer <token>`. Setup for Claude
+Code, Claude Desktop and MCP Inspector: [mcp/README.md](mcp/README.md).
 
 ### LLM Gateway
 
@@ -116,10 +124,15 @@ Errors look like `{"error": {"code": "...", "message": "...", "request_id": "...
 | `GET` | `/v1/workspaces/{id}/documents/{docID}/download` | members who can see it; 302 to a 60 s presigned URL |
 | `PATCH`, `DELETE` | `/v1/workspaces/{id}/documents/{docID}` | admin, staff (`title`, `visibility`) |
 | `GET` | `/v1/workspaces/{id}/ai-settings` | admin, staff |
-| `PUT` | `/v1/workspaces/{id}/ai-settings` | admin (`external_providers`: which providers outside Enclave may receive content) |
+| `PUT` | `/v1/workspaces/{id}/ai-settings` | admin (`external_providers`: which providers outside Enclave may receive content; optional `mcp_clients_allowed`) |
+| `POST`, `GET` | `/v1/workspaces/{id}/mcp-tokens` | members, while MCP clients are allowed (create: the secret is returned once; list own) |
+| `DELETE` | `/v1/workspaces/{id}/mcp-tokens/{tokenID}` | the token's owner |
+| `GET` | `/v1/mcp/session` | MCP token (`Authorization: Bearer enc_mcp_...`): who the token acts as |
+| `POST` | `/v1/mcp/search` | MCP token: `{query, limit}` → passages the member may read |
+| `GET` | `/v1/mcp/documents/{docID}` | MCP token: `?max_chars=` → the document's text, if the member may read it |
 | `POST`, `GET` | `/v1/workspaces/{id}/conversations` | members (start; list own) |
 | `GET`, `DELETE` | `/v1/workspaces/{id}/conversations/{conversationID}` | the conversation's owner only |
 | `POST` | `/v1/workspaces/{id}/conversations/{conversationID}/messages` | owner: ask; the answer streams as Server-Sent Events (`sources`, `delta`, `done`) |
 
 Non-members get `404` for anything inside a workspace, so workspace IDs cannot be probed.
-Authentication design: [ADR 0002](docs/adr/0002-jwt-authentication.md). Document storage: [ADR 0003](docs/adr/0003-document-storage.md). LLM Gateway: [ADR 0004](docs/adr/0004-llm-gateway.md). RAG and Q&A: [ADR 0005](docs/adr/0005-rag-and-qa.md). Data access with sqlc: [ADR 0006](docs/adr/0006-sqlc-for-data-access.md). Self-hosted inference: [ADR 0007](docs/adr/0007-self-hosted-inference.md).
+Authentication design: [ADR 0002](docs/adr/0002-jwt-authentication.md). Document storage: [ADR 0003](docs/adr/0003-document-storage.md). LLM Gateway: [ADR 0004](docs/adr/0004-llm-gateway.md). RAG and Q&A: [ADR 0005](docs/adr/0005-rag-and-qa.md). Data access with sqlc: [ADR 0006](docs/adr/0006-sqlc-for-data-access.md). Self-hosted inference: [ADR 0007](docs/adr/0007-self-hosted-inference.md). MCP server: [ADR 0008](docs/adr/0008-mcp-server.md).

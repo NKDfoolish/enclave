@@ -71,6 +71,54 @@ class AccessCheck(Protocol):
 
 
 @dataclass(frozen=True)
+class Found:
+    """A passage the caller may read, with its document's current title."""
+
+    passage: Passage
+    title: str
+
+
+class Retriever:
+    """Finds passages for a query among the documents a caller may read right now.
+
+    Shared by answering and by the MCP search tool, so both apply the same filter: vector search
+    limited to the workspace and visibilities, a relevance threshold, then a Postgres re-check.
+    """
+
+    def __init__(
+        self, embedder: Embedder, search: PassageSearch, access: AccessCheck, min_score: float
+    ):
+        self._embedder = embedder
+        self._search = search
+        self._access = access
+        self._min_score = min_score
+
+    def passages(
+        self,
+        workspace_id: str,
+        visibilities: list[str],
+        query: str,
+        limit: int,
+        request_id: str = "",
+    ) -> list[Found]:
+        """Return up to limit readable passages for query, most relevant first."""
+        [vector] = self._embedder.embed(
+            [query], input_type="query", workspace_id=workspace_id, request_id=request_id
+        )
+        hits = self._search.search(vector, workspace_id, visibilities, limit * SEARCH_FACTOR)
+        relevant = [hit for hit in hits if hit.score >= self._min_score]
+        titles = self._access.visible_titles(
+            workspace_id, sorted({hit.document_id for hit in relevant}), visibilities
+        )
+        stale = [hit for hit in relevant if hit.document_id not in titles]
+        if stale:
+            # The vector store still had them; the index catches up when its message is handled.
+            log.info("dropped %d passages from documents no longer visible", len(stale))
+        allowed = [hit for hit in relevant if hit.document_id in titles]
+        return [Found(hit, titles[hit.document_id]) for hit in allowed[:limit]]
+
+
+@dataclass(frozen=True)
 class Question:
     """A question from one user in one workspace, with the conversation so far."""
 
@@ -123,12 +171,9 @@ class Answerer:
         top_k: int,
         min_score: float,
     ):
-        self._embedder = embedder
         self._chat = chat
-        self._search = search
-        self._access = access
+        self._retriever = Retriever(embedder, search, access, min_score)
         self._top_k = top_k
-        self._min_score = min_score
 
     def answer(self, question: Question) -> Iterator[AnswerEvent]:
         """Yield SourcesFound, then AnswerText pieces, then AnswerDone.
@@ -153,29 +198,13 @@ class Answerer:
         yield AnswerDone(cited_numbers("".join(answer), len(sources)))
 
     def retrieve(self, question: Question) -> list[Source]:
-        """The top passages the caller may read, most relevant first."""
+        """Return the top passages the caller may read, numbered, most relevant first."""
         query = retrieval_query(question.text, question.history)
-        [vector] = self._embedder.embed(
-            [query],
-            input_type="query",
-            workspace_id=question.workspace_id,
-            request_id=question.request_id,
+        found = self._retriever.passages(
+            question.workspace_id, question.visibilities, query, self._top_k, question.request_id
         )
-        hits = self._search.search(
-            vector, question.workspace_id, question.visibilities, self._top_k * SEARCH_FACTOR
-        )
-        relevant = [hit for hit in hits if hit.score >= self._min_score]
-        titles = self._access.visible_titles(
-            question.workspace_id,
-            sorted({hit.document_id for hit in relevant}),
-            question.visibilities,
-        )
-        stale = [hit for hit in relevant if hit.document_id not in titles]
-        if stale:
-            # The vector store still had them; the index catches up when its message is handled.
-            log.info("dropped %d passages from documents no longer visible", len(stale))
-        allowed = [hit for hit in relevant if hit.document_id in titles]
-        return number_sources(allowed[: self._top_k], titles)
+        titles = {f.passage.document_id: f.title for f in found}
+        return number_sources([f.passage for f in found], titles)
 
 
 def _validate(question: Question) -> None:

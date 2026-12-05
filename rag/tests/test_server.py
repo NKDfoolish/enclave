@@ -4,8 +4,10 @@ import grpc
 import pytest
 from enclave.rag.v1 import rag_pb2, rag_pb2_grpc
 
-from rag.app.answering import AnswerDone, AnswerText, InvalidQuestionError, SourcesFound
-from rag.domain.answer import Source
+from rag.app.answering import AnswerDone, AnswerText, Found, InvalidQuestionError, SourcesFound
+from rag.app.library import DocumentText, DocumentUnavailableError, InvalidRequestError
+from rag.domain.answer import Passage, Source
+from rag.domain.chunks import Section
 from rag.domain.documents import GatewayError
 from rag.transport.grpc_server import build_server
 
@@ -36,8 +38,8 @@ class FakeAnswerer:
 def serve():
     servers = []
 
-    def start(answerer=None):
-        server, port = build_server("127.0.0.1:0", answerer, "test-secret")
+    def start(answerer=None, library=None):
+        server, port = build_server("127.0.0.1:0", answerer, "test-secret", library)
         server.start()
         servers.append(server)
         channel = grpc.insecure_channel(f"127.0.0.1:{port}")
@@ -120,3 +122,103 @@ def test_cancelling_the_call_stops_the_answer(serve):
     call.cancel()  # the Core API's caller hung up
 
     assert answerer.closed.wait(timeout=5), "the answer generator (and its model stream) must close"
+
+
+class FakeLibrary:
+    def __init__(self, error: Exception | None = None):
+        self.error = error
+        self.requests = []
+
+    def search(self, request):
+        self.requests.append(request)
+        if self.error:
+            raise self.error
+        hit = Passage("doc-a", 3, "Refunds take 14 days.", page=2, heading="Refunds", score=0.8)
+        return [Found(hit, "Refund policy")]
+
+    def document_text(self, request):
+        self.requests.append(request)
+        if self.error:
+            raise self.error
+        return DocumentText("Refund policy", [Section("Refunds take 14 days.", 1, "")], False)
+
+
+def search_request(**fields) -> rag_pb2.SearchRequest:
+    request = rag_pb2.SearchRequest(
+        workspace_id="ws-1", visibilities=["client_common"], query="refunds", limit=5
+    )
+    for key, value in fields.items():
+        setattr(request, key, value)
+    return request
+
+
+def test_search_returns_passages_with_titles(serve):
+    library = FakeLibrary()
+    stub = serve(library=library)
+
+    response = stub.Search(search_request(), metadata=AUTH)
+
+    [found] = response.passages
+    assert (found.document_id, found.title, found.page, found.section) == (
+        "doc-a",
+        "Refund policy",
+        2,
+        "Refunds",
+    )
+    assert found.score == pytest.approx(0.8)
+    assert library.requests[0].visibilities == ["client_common"]
+
+
+def test_document_text_returns_sections(serve):
+    stub = serve(library=FakeLibrary())
+
+    response = stub.DocumentText(
+        rag_pb2.DocumentTextRequest(
+            workspace_id="ws-1", document_id="doc-a", visibilities=["client_common"], max_chars=99
+        ),
+        metadata=AUTH,
+    )
+
+    assert response.title == "Refund policy"
+    assert [s.text for s in response.sections] == ["Refunds take 14 days."]
+    assert not response.truncated
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (InvalidRequestError("limit must be 1-20"), grpc.StatusCode.INVALID_ARGUMENT),
+        (DocumentUnavailableError("doc-a"), grpc.StatusCode.NOT_FOUND),
+        (GatewayError("down", retryable=True), grpc.StatusCode.UNAVAILABLE),
+    ],
+)
+def test_library_errors_map_to_status_codes(serve, error, code):
+    stub = serve(library=FakeLibrary(error))
+    call = (
+        (lambda: stub.Search(search_request(), metadata=AUTH))
+        if not isinstance(error, DocumentUnavailableError)
+        else (
+            lambda: stub.DocumentText(
+                rag_pb2.DocumentTextRequest(
+                    workspace_id="ws-1", document_id="doc-a", visibilities=["internal"], max_chars=9
+                ),
+                metadata=AUTH,
+            )
+        )
+    )
+
+    with pytest.raises(grpc.RpcError) as raised:
+        call()
+    assert raised.value.code() == code
+
+
+@pytest.mark.parametrize("method", ["Search", "DocumentText"])
+def test_tool_methods_require_the_service_token(serve, method):
+    stub = serve(library=FakeLibrary())
+    request = (
+        search_request() if method == "Search" else rag_pb2.DocumentTextRequest(document_id="d")
+    )
+
+    with pytest.raises(grpc.RpcError) as raised:
+        getattr(stub, method)(request, metadata=(("authorization", "Bearer wrong"),))
+    assert raised.value.code() == grpc.StatusCode.UNAUTHENTICATED

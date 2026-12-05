@@ -23,32 +23,37 @@ func (r *Repository) AISettings(ctx context.Context, workspaceID uuid.UUID) (dom
 	if err != nil {
 		return domain.AISettings{}, fmt.Errorf("select ai settings: %w", err)
 	}
-	return newAISettings(row.ExternalProviders, row.UpdatedAt), nil
+	return newAISettings(row.ExternalProviders, row.McpClientsAllowed, row.UpdatedAt), nil
 }
 
 // SaveAISettings creates or replaces the workspace's AI policy.
-func (r *Repository) SaveAISettings(ctx context.Context, workspaceID uuid.UUID, providers []domain.ExternalProvider, updatedBy uuid.UUID) (domain.AISettings, error) {
-	names := make([]string, len(providers))
-	for i, provider := range providers {
+func (r *Repository) SaveAISettings(ctx context.Context, workspaceID uuid.UUID, settings domain.AISettings, updatedBy uuid.UUID) (domain.AISettings, error) {
+	names := make([]string, len(settings.ExternalProviders))
+	for i, provider := range settings.ExternalProviders {
 		names[i] = string(provider)
 	}
 
 	saved, err := r.queries.SaveAISettings(ctx, db.SaveAISettingsParams{
 		WorkspaceID:       workspaceID,
 		ExternalProviders: names,
+		McpClientsAllowed: settings.MCPClientsAllowed,
 		UpdatedBy:         &updatedBy,
 	})
 	if err != nil {
 		return domain.AISettings{}, fmt.Errorf("upsert ai settings: %w", err)
 	}
-	return newAISettings(saved.ExternalProviders, saved.UpdatedAt), nil
+	return newAISettings(saved.ExternalProviders, saved.McpClientsAllowed, saved.UpdatedAt), nil
 }
 
-// newAISettings builds domain.AISettings from the stored provider names.
-func newAISettings(names []string, updatedAt time.Time) domain.AISettings {
+// newAISettings builds domain.AISettings from the stored columns.
+func newAISettings(names []string, mcpClientsAllowed bool, updatedAt time.Time) domain.AISettings {
 	providers := make([]domain.ExternalProvider, len(names))
 	for i, name := range names {
 		providers[i] = domain.ExternalProvider(name)
 	}
-	return domain.AISettings{ExternalProviders: providers, UpdatedAt: updatedAt}
+	return domain.AISettings{
+		ExternalProviders: providers,
+		MCPClientsAllowed: mcpClientsAllowed,
+		UpdatedAt:         updatedAt,
+	}
 }

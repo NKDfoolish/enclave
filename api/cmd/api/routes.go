@@ -13,6 +13,8 @@ import (
 	documenttransport "enclave/api/internal/document/transport"
 	identityapp "enclave/api/internal/identity/app"
 	identitytransport "enclave/api/internal/identity/transport"
+	mcpaccessapp "enclave/api/internal/mcpaccess/app"
+	mcpaccesstransport "enclave/api/internal/mcpaccess/transport"
 	workspaceapp "enclave/api/internal/workspace/app"
 	workspacetransport "enclave/api/internal/workspace/transport"
 	"enclave/internal/platform/httpserver"
@@ -25,6 +27,7 @@ type services struct {
 	workspace *workspaceapp.Service
 	document  *documentapp.Service
 	chat      *chatapp.Service
+	mcpaccess *mcpaccessapp.Service
 	rag       diagnostics.RAGPinger
 }
 
@@ -42,6 +45,7 @@ func routes(cfg config.Config, logger *slog.Logger, svc services) http.Handler {
 	workspacetransport.NewHandler(svc.workspace, logger).RegisterRoutes(mux, identity.RequireAuth)
 	documenttransport.NewHandler(svc.document, logger).RegisterRoutes(mux, identity.RequireAuth)
 	chattransport.NewHandler(svc.chat, logger).RegisterRoutes(mux, identity.RequireAuth)
+	mcpaccesstransport.NewHandler(svc.mcpaccess, logger).RegisterRoutes(mux, identity.RequireAuth)
 
 	// Unknown /v1 paths get a JSON 404 instead of falling through to the web UI.
 	mux.HandleFunc("/v1/", func(w http.ResponseWriter, r *http.Request) {

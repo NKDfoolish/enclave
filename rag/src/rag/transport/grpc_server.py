@@ -14,8 +14,15 @@ from rag.app.answering import (
     Question,
     SourcesFound,
 )
+from rag.app.library import (
+    DocumentUnavailableError,
+    InvalidRequestError,
+    Library,
+    SearchRequest,
+    TextRequest,
+)
 from rag.domain.answer import Turn
-from rag.domain.documents import GatewayError
+from rag.domain.documents import GatewayError, ParseError
 
 SERVICE_NAME = "rag"
 
@@ -23,14 +30,23 @@ log = logging.getLogger("rag.grpc")
 
 
 class RagService(rag_pb2_grpc.RagServiceServicer):
-    """The gRPC RagService: Ping and streamed Answer."""
+    """The gRPC RagService: Ping, streamed Answer, Search and DocumentText."""
 
-    def __init__(self, answerer: Answerer | None, service_token: str):
+    def __init__(
+        self, answerer: Answerer | None, service_token: str, library: Library | None = None
+    ):
         if not service_token:
             raise ValueError("empty RAG service token")
         self._authorization = ("Bearer " + service_token).encode()
-        # None only in tests that exercise Ping alone.
+        # None only in tests that exercise other methods alone.
         self._answerer = answerer
+        self._library = library
+
+    def _authenticate(self, context: grpc.ServicerContext) -> None:
+        """Abort the call unless it carries the Core API's service token."""
+        authorization = dict(context.invocation_metadata()).get("authorization", "")
+        if not hmac.compare_digest(authorization.encode(), self._authorization):
+            context.abort(grpc.StatusCode.UNAUTHENTICATED, "invalid service credential")
 
     def Ping(self, request: rag_pb2.PingRequest, context: grpc.ServicerContext):  # noqa: N802 (gRPC name)
         """Echo the message back; used to check the service is reachable."""
@@ -38,9 +54,7 @@ class RagService(rag_pb2_grpc.RagServiceServicer):
 
     def Answer(self, request: rag_pb2.AnswerRequest, context: grpc.ServicerContext):  # noqa: N802 (gRPC name)
         """Check the service token, then stream the answer events for a question."""
-        authorization = dict(context.invocation_metadata()).get("authorization", "")
-        if not hmac.compare_digest(authorization.encode(), self._authorization):
-            context.abort(grpc.StatusCode.UNAUTHENTICATED, "invalid service credential")
+        self._authenticate(context)
         question = Question(
             workspace_id=request.workspace_id,
             visibilities=list(request.visibilities),
@@ -62,15 +76,72 @@ class RagService(rag_pb2_grpc.RagServiceServicer):
         except GatewayError as exc:
             # Not retryable means a setting blocks the call (e.g. the workspace allows no
             # provider for the model): the Core API reports it instead of retrying.
-            code = (
-                grpc.StatusCode.UNAVAILABLE
-                if exc.retryable
-                else grpc.StatusCode.FAILED_PRECONDITION
-            )
             log.warning("answer %s: %s", request.request_id, exc)
-            context.abort(code, str(exc))
+            context.abort(_gateway_status(exc), str(exc))
         finally:
             events.close()
+
+    def Search(self, request: rag_pb2.SearchRequest, context: grpc.ServicerContext):  # noqa: N802 (gRPC name)
+        """Check the service token, then return the readable passages for a query."""
+        self._authenticate(context)
+        search = SearchRequest(
+            workspace_id=request.workspace_id,
+            visibilities=list(request.visibilities),
+            query=request.query,
+            limit=request.limit,
+            request_id=request.request_id,
+        )
+        try:
+            found = self._library.search(search)
+        except InvalidRequestError as exc:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+        except GatewayError as exc:
+            log.warning("search %s: %s", request.request_id, exc)
+            context.abort(_gateway_status(exc), str(exc))
+        return rag_pb2.SearchResponse(
+            passages=[
+                rag_pb2.Passage(
+                    document_id=f.passage.document_id,
+                    title=f.title,
+                    page=f.passage.page,
+                    section=f.passage.heading,
+                    text=f.passage.text,
+                    score=f.passage.score,
+                )
+                for f in found
+            ]
+        )
+
+    def DocumentText(self, request: rag_pb2.DocumentTextRequest, context: grpc.ServicerContext):  # noqa: N802 (gRPC name)
+        """Check the service token, then return a readable document's text."""
+        self._authenticate(context)
+        text_request = TextRequest(
+            workspace_id=request.workspace_id,
+            document_id=request.document_id,
+            visibilities=list(request.visibilities),
+            max_chars=request.max_chars,
+            request_id=request.request_id,
+        )
+        try:
+            text = self._library.document_text(text_request)
+        except InvalidRequestError as exc:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+        except DocumentUnavailableError:
+            context.abort(grpc.StatusCode.NOT_FOUND, "document not found")
+        except ParseError as exc:
+            context.abort(grpc.StatusCode.FAILED_PRECONDITION, f"document cannot be read: {exc}")
+        return rag_pb2.DocumentTextResponse(
+            title=text.title,
+            truncated=text.truncated,
+            sections=[
+                rag_pb2.Section(page=s.page, heading=s.heading, text=s.text) for s in text.sections
+            ],
+        )
+
+
+def _gateway_status(exc: GatewayError) -> grpc.StatusCode:
+    """Map a gateway failure to UNAVAILABLE (retry later) or FAILED_PRECONDITION (a setting)."""
+    return grpc.StatusCode.UNAVAILABLE if exc.retryable else grpc.StatusCode.FAILED_PRECONDITION
 
 
 def _to_proto(event) -> rag_pb2.AnswerResponse:
@@ -97,10 +168,15 @@ def _to_proto(event) -> rag_pb2.AnswerResponse:
 
 
 def build_server(
-    addr: str, answerer: Answerer | None, service_token: str, max_workers: int = 10
+    addr: str,
+    answerer: Answerer | None,
+    service_token: str,
+    library: Library | None = None,
+    max_workers: int = 10,
 ) -> tuple[grpc.Server, int]:
     """Create a gRPC server bound to addr. Returns the server and the bound port."""
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=max_workers))
-    rag_pb2_grpc.add_RagServiceServicer_to_server(RagService(answerer, service_token), server)
+    servicer = RagService(answerer, service_token, library)
+    rag_pb2_grpc.add_RagServiceServicer_to_server(servicer, server)
     port = server.add_insecure_port(addr)
     return server, port

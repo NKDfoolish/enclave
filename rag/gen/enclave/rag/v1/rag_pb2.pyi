@@ -79,3 +79,73 @@ class Done(_message.Message):
     CITED_FIELD_NUMBER: _ClassVar[int]
     cited: _containers.RepeatedScalarFieldContainer[int]
     def __init__(self, cited: _Optional[_Iterable[int]] = ...) -> None: ...
+
+class SearchRequest(_message.Message):
+    __slots__ = ("workspace_id", "visibilities", "query", "limit", "request_id")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    VISIBILITIES_FIELD_NUMBER: _ClassVar[int]
+    QUERY_FIELD_NUMBER: _ClassVar[int]
+    LIMIT_FIELD_NUMBER: _ClassVar[int]
+    REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    visibilities: _containers.RepeatedScalarFieldContainer[str]
+    query: str
+    limit: int
+    request_id: str
+    def __init__(self, workspace_id: _Optional[str] = ..., visibilities: _Optional[_Iterable[str]] = ..., query: _Optional[str] = ..., limit: _Optional[int] = ..., request_id: _Optional[str] = ...) -> None: ...
+
+class SearchResponse(_message.Message):
+    __slots__ = ("passages",)
+    PASSAGES_FIELD_NUMBER: _ClassVar[int]
+    passages: _containers.RepeatedCompositeFieldContainer[Passage]
+    def __init__(self, passages: _Optional[_Iterable[_Union[Passage, _Mapping]]] = ...) -> None: ...
+
+class Passage(_message.Message):
+    __slots__ = ("document_id", "title", "page", "section", "text", "score")
+    DOCUMENT_ID_FIELD_NUMBER: _ClassVar[int]
+    TITLE_FIELD_NUMBER: _ClassVar[int]
+    PAGE_FIELD_NUMBER: _ClassVar[int]
+    SECTION_FIELD_NUMBER: _ClassVar[int]
+    TEXT_FIELD_NUMBER: _ClassVar[int]
+    SCORE_FIELD_NUMBER: _ClassVar[int]
+    document_id: str
+    title: str
+    page: int
+    section: str
+    text: str
+    score: float
+    def __init__(self, document_id: _Optional[str] = ..., title: _Optional[str] = ..., page: _Optional[int] = ..., section: _Optional[str] = ..., text: _Optional[str] = ..., score: _Optional[float] = ...) -> None: ...
+
+class DocumentTextRequest(_message.Message):
+    __slots__ = ("workspace_id", "document_id", "visibilities", "max_chars", "request_id")
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    DOCUMENT_ID_FIELD_NUMBER: _ClassVar[int]
+    VISIBILITIES_FIELD_NUMBER: _ClassVar[int]
+    MAX_CHARS_FIELD_NUMBER: _ClassVar[int]
+    REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
+    workspace_id: str
+    document_id: str
+    visibilities: _containers.RepeatedScalarFieldContainer[str]
+    max_chars: int
+    request_id: str
+    def __init__(self, workspace_id: _Optional[str] = ..., document_id: _Optional[str] = ..., visibilities: _Optional[_Iterable[str]] = ..., max_chars: _Optional[int] = ..., request_id: _Optional[str] = ...) -> None: ...
+
+class DocumentTextResponse(_message.Message):
+    __slots__ = ("title", "sections", "truncated")
+    TITLE_FIELD_NUMBER: _ClassVar[int]
+    SECTIONS_FIELD_NUMBER: _ClassVar[int]
+    TRUNCATED_FIELD_NUMBER: _ClassVar[int]
+    title: str
+    sections: _containers.RepeatedCompositeFieldContainer[Section]
+    truncated: bool
+    def __init__(self, title: _Optional[str] = ..., sections: _Optional[_Iterable[_Union[Section, _Mapping]]] = ..., truncated: bool = ...) -> None: ...
+
+class Section(_message.Message):
+    __slots__ = ("page", "heading", "text")
+    PAGE_FIELD_NUMBER: _ClassVar[int]
+    HEADING_FIELD_NUMBER: _ClassVar[int]
+    TEXT_FIELD_NUMBER: _ClassVar[int]
+    page: int
+    heading: str
+    text: str
+    def __init__(self, page: _Optional[int] = ..., heading: _Optional[str] = ..., text: _Optional[str] = ...) -> None: ...

@@ -32,6 +32,10 @@ func ParseExternalProvider(s string) (ExternalProvider, bool) {
 type AISettings struct {
 	// ExternalProviders is sorted and has no duplicates. Empty means local providers only.
 	ExternalProviders []ExternalProvider
+	// MCPClientsAllowed lets members connect MCP clients (Claude Desktop, an IDE, the agent) to
+	// the workspace with personal tokens. Off by default: a token is a credential that lives
+	// outside the browser, so an admin opts in.
+	MCPClientsAllowed bool
 	// UpdatedAt is zero while the workspace still uses the default (no external providers).
 	UpdatedAt time.Time
 }

@@ -37,6 +37,7 @@ questions answered from those documents, with citations, under the member's curr
 | **Admin** of a workspace | Everything staff can do, plus: invite and remove members, change roles, decide which external AI providers may see the workspace's content. |
 | **Staff** | Upload, rename, share and delete documents; ask questions over every document. |
 | **Client** (the business's customer) | Read documents shared with clients; ask questions answered only from those. |
+| **Any member, through an MCP client** (Part 6) | Search and read the documents they may read from Claude Desktop, an IDE or the Part 7 agent, with a personal token, if an admin allows MCP clients. |
 
 ### Quality goals, in priority order
 
@@ -68,6 +69,7 @@ flowchart TB
     admin(["👤 Admin<br/>manages members,<br/>AI policy"])
     staff(["👤 Staff<br/>manages documents"])
     client(["👤 Client<br/>reads shared documents"])
+    mcpclient(["🤖 MCP client<br/>Claude Desktop, IDE, agent<br/>(acts as one member)"])
 
     enclave["<b>Enclave</b><br/>multi-tenant document library<br/>+ Q&A with citations"]
 
@@ -77,13 +79,14 @@ flowchart TB
     admin -->|"browser, HTTPS"| enclave
     staff -->|"browser, HTTPS"| enclave
     client -->|"browser, HTTPS"| enclave
+    mcpclient -.->|"MCP over HTTPS + member token,<br/>only if the workspace allows"| enclave
     enclave -->|"chat, embeddings"| ollama
     enclave -.->|"chat, embeddings,<br/>only allowed workspaces"| external
 
     classDef person fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
     classDef system fill:#1d4ed8,stroke:#1e3a8a,color:#ffffff
     classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
-    class admin,staff,client person
+    class admin,staff,client,mcpclient person
     class enclave system
     class ollama,external ext
 ```
@@ -93,6 +96,7 @@ flowchart TB
 | Users → Enclave | JSON over HTTPS with HttpOnly cookies; files go straight to object storage through presigned URLs. |
 | Enclave → self-hosted models | Prompts with document passages. Inside the deployment, so always allowed. |
 | Enclave → external providers | The same, but only for workspaces whose admin listed that provider. A dashed line: off by default. |
+| MCP client → Enclave | Tool calls with a member's personal token; results (passages, document text) go to the client's own model, outside Enclave. Off by default: an admin allows MCP clients per workspace ([ADR 0008](adr/0008-mcp-server.md)). |
 
 Out of scope today: email delivery (an admin copies the invite link), single sign-on, billing.
 
@@ -103,12 +107,14 @@ Zooming into the Enclave box: every separately running process and data store.
 ```mermaid
 flowchart TB
     user(["👤 Admin / Staff / Client"])
+    mcpc(["🤖 MCP client"])
 
     subgraph enclave ["Enclave"]
         direction TB
         subgraph public ["Public"]
             api["<b>Core API</b><br/>Go, net/http · :8080<br/>auth, workspaces, documents,<br/>chat, web UI, outbox worker"]
             s3[("<b>Object storage</b><br/>RustFS / S3 · :9000<br/>original files")]
+            mcp["<b>MCP server</b><br/>Go, MCP SDK · :8070<br/>search_documents,<br/>get_document"]
         end
         subgraph internal ["Internal network"]
             rag["<b>RAG server</b><br/>Python, gRPC · :50051<br/>retrieve + answer"]
@@ -125,10 +131,12 @@ flowchart TB
 
     user -->|"HTTPS JSON + cookies, SSE"| api
     user -->|"presigned PUT / GET"| s3
+    mcpc -->|"MCP streamable HTTP,<br/>Bearer member token"| mcp
+    mcp -->|"/v1/mcp/*, same token"| api
     api -->|"SQL"| pg
     api -->|"revocation checks,<br/>XADD rag:ingest"| redis
     api -->|"HEAD, GET, DELETE, presign"| s3
-    api -->|"gRPC Answer (stream)"| rag
+    api -->|"gRPC Answer (stream),<br/>Search, DocumentText"| rag
     redis -->|"XREADGROUP"| ingest
     ingest -->|"read documents,<br/>write document_index"| pg
     ingest -->|"GET file"| s3
@@ -147,18 +155,19 @@ flowchart TB
     classDef svc fill:#1d4ed8,stroke:#1e3a8a,color:#ffffff
     classDef store fill:#0f766e,stroke:#134e4a,color:#ffffff
     classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
-    class user person
-    class api,rag,ingest,gw svc
+    class user,mcpc person
+    class api,rag,ingest,gw,mcp svc
     class pg,redis,qdrant,s3 store
     class ollama,vllm,ext ext
 ```
 
 | Container | Technology | Responsibility | Owns (writes) | Code |
 |---|---|---|---|---|
-| **Core API** | Go 1.25, `net/http`, pgx + sqlc | The only public API. Login, workspaces and roles, document library, AI settings, conversations; serves the web UI; runs the outbox worker and the upload sweep as goroutines. | `users`, `workspaces`, `memberships`, `invitations`, `documents`, `outbox_jobs`, `workspace_ai_settings`, `conversations`, `conversation_messages`; Redis `auth:*` | `api/` |
+| **Core API** | Go 1.25, `net/http`, pgx + sqlc | The only public API. Login, workspaces and roles, document library, AI settings, conversations, MCP access tokens; serves the web UI; runs the outbox worker and the upload sweep as goroutines. | `users`, `workspaces`, `memberships`, `invitations`, `documents`, `outbox_jobs`, `workspace_ai_settings`, `conversations`, `conversation_messages`, `mcp_tokens`; Redis `auth:*` | `api/` |
+| **MCP server** (Part 6) | Go, official MCP SDK | Lets MCP clients search and read a workspace's documents: two read-only tools over streamable HTTP, stateless. Holds no data and no credentials: it forwards each client's own token to the Core API, which decides. | — | `mcp/` |
 | **Web UI** | Plain HTML + JS, embedded in the API binary | Screens for every role. Same origin as the API, so cookies work without CORS. | — | `web/` |
 | **LLM Gateway** | Go, `net/http`, Anthropic SDK | One OpenAI-format API for every model: alias → routes, workspace AI policy, fallback before the first token, per-workspace rate limit, usage and cost per call. | `llm_usage`; Redis `gateway:ratelimit:*` | `gateway/` |
-| **RAG server** | Python 3.13, grpcio | Answers a question for the Core API: embed, search Qdrant, re-check access in Postgres, stream the model's answer with numbered citations. Stateless. | — | `rag/src/rag/main.py` |
+| **RAG server** | Python 3.13, grpcio | Answers a question for the Core API: embed, search Qdrant, re-check access in Postgres, stream the model's answer with numbered citations. For MCP tools also searches without a model call and returns a document's text. Stateless. | — | `rag/src/rag/main.py` |
 | **vLLM servers** (Part 5) | vLLM in Docker on a rented NVIDIA GPU | Serve the self-hosted chat model (`enclave-chat`, Qwen2.5-3B-Instruct) and embedding model (`enclave-embed`, bge-m3) with an OpenAI-compatible API; continuous batching and a paged KV cache let one GPU serve many requests at once. Reached only through the gateway. | — | `inference/` |
 | **Ingestion worker** | Python, pypdf, python-docx | Keeps Qdrant in line with Postgres: on each message, read the document's current state and index, refresh or remove it. | `document_index`; Qdrant points | `rag/src/rag/worker.py` |
 | **Postgres** | PostgreSQL 17 | Source of truth for everything, including permissions. Schema by goose migrations. | — | `migrations/` |
@@ -238,7 +247,8 @@ Flows: [ask a question](flows/chat.md#44-ask-a-question), [retrieval](flows/chat
 ### Local development (today)
 
 `make up` starts the data stores with Docker Compose ([compose.yaml](../compose.yaml)); the four
-processes run on the host (`make run-api`, `run-gateway`, `run-rag`, `run-rag-worker`), and
+processes run on the host (`make run-api`, `run-gateway`, `run-rag`, `run-rag-worker`, and
+`run-mcp` for MCP clients), and
 `ollama serve` provides local models.
 
 ```mermaid
@@ -249,6 +259,7 @@ flowchart TB
             gw["Gateway :8090"]
             rag["RAG server :50051"]
             ing["Ingestion worker"]
+            mcps["MCP server :8070"]
             oll["Ollama :11434"]
         end
         subgraph docker ["Docker Compose (make up)"]
@@ -341,12 +352,17 @@ Rules that hold in every container. Each links to where it is enforced.
 - **Access is checked at use time, everywhere it matters:** on each download URL (valid 60 s), in
   retrieval (Qdrant's filter only narrows; Postgres decides, [flow 45](flows/chat.md#45-retrieval-and-access-check)),
   and when showing old answers (hidden if any source became unreadable, [flow 46](flows/chat.md#46-earlier-answers-after-access-is-lost)).
+- **Other clients get the member's permissions, never more.** An MCP client acts through a
+  personal token bound to one member in one workspace; each tool call re-reads that member's
+  role and the workspace's `mcp_clients_allowed` policy, and reuses the web app's checks
+  (`SearchableVisibilities`, `GetDocument`). The MCP server forwards the token and decides
+  nothing ([flows 51–55](flows/mcp.md), [ADR 0008](adr/0008-mcp-server.md)).
 
-| Role | Documents | Ask over | Members | Invitations, roles | AI settings |
-|---|---|---|---|---|---|
-| admin | all, manage | `internal` + `client_common` | view | manage | view, change |
-| staff | all, manage | `internal` + `client_common` | view | — | view |
-| client | `client_common` and `ready` only, read | `client_common` | — | — | — |
+| Role | Documents | Ask over | Members | Invitations, roles | AI settings | MCP tools (own token) |
+|---|---|---|---|---|---|---|
+| admin | all, manage | `internal` + `client_common` | view | manage | view, change (incl. allow MCP) | search + read `internal`, `client_common` (ready) |
+| staff | all, manage | `internal` + `client_common` | view | — | view | search + read `internal`, `client_common` (ready) |
+| client | `client_common` and `ready` only, read | `client_common` | — | — | — | search + read `client_common` (ready) |
 
 ### 7.2 Authentication
 
@@ -410,6 +426,8 @@ What a user notices when one part is down, and what recovers by itself.
 | **Ollama / a provider** | The gateway falls back to the next allowed route; with none left, 502 → the question fails. | Next request tries again. |
 | **Qdrant** | Asking fails (503); indexing retries. | Can be rebuilt with `make rag-reindex`. |
 | **Ingestion worker** | New or changed documents stay `pending`; questions use the last index (access still re-checked). | Pending messages wait in the stream. |
+| **MCP server** | MCP clients cannot connect; the web UI is unaffected. | Stateless: restart; clients reconnect with the same token. |
+| **RAG server, for MCP tools** | `search_documents` / `get_document` return a tool error ("unavailable, try again later"), not a protocol error, so the client's model can say so. | Next call. |
 
 ## 9. Quality: what was measured
 
@@ -424,6 +442,7 @@ What a user notices when one part is down, and what recovers by itself.
 | vLLM on a GPU | not measured yet (needs a rented GPU) | runbook in [inference/README.md](../inference/README.md) |
 | Gateway overhead per streamed request | p50 2.2 ms, p95 2.8 ms | `make bench-gateway`, [Part 3](learnings/part-3-llm-gateway.md#4-measurements) |
 | Integration tests | every repository function exercised against real Postgres | `make test` |
+| MCP access (Part 6) | client token: internal document 404 by direct call, search under `client_common` only; revoke, policy off, removal → 401 on the next call; demotion → new role on the next call | `api/cmd/api/mcp_test.go`, `mcp/cmd/mcp/main_test.go`, live run in [Part 6](learnings/part-6-mcp.md#4-what-was-verified) |
 
 ## 10. Risks and technical debt
 
@@ -441,6 +460,8 @@ Known gaps, collected from each part's "left for later". Ordered by risk.
 | Retrieval is vector-only; scanned PDFs have no text | Misses on exact terms, tables, scans | Hybrid search, reranking, OCR |
 | One shared database for every service | Coupling through tables | Mitigated by one writer per table; split if a service must scale alone |
 | No per-workspace token or cost budgets | One workspace can spend a lot within its rate limit | Gateway budgets |
+| MCP tokens are pasted by hand (no OAuth flow) | A token copied into a config file can leak; mitigated by the prefix, ≤ 90-day lifetime, 5-token limit, admin switch and revoke | OAuth 2.1 authorization for MCP ([ADR 0008](adr/0008-mcp-server.md)) |
+| What an MCP client's model does with the text it reads | Leaves Enclave's control once read | Admin opt-in per workspace; read-only tools |
 
 ## 11. Glossary
 
@@ -464,4 +485,6 @@ Known gaps, collected from each part's "left for later". Ordered by risk.
 | **TTFT** | Time to first token: queueing plus prompt processing ("prefill"). What a reader feels as "it started answering". |
 | **Continuous batching** | vLLM's scheduler adds and removes requests from the running batch at every generated token, so a GPU forward pass serves many requests at once. |
 | **KV cache** | The attention keys and values of every token already processed, kept on the GPU so each new token needs one forward pass. Its size limits how many requests run together. |
+| **MCP** | Model Context Protocol: a JSON-RPC protocol that lets an AI application (the *client*, e.g. Claude Desktop) discover and call *tools* offered by a *server*. Enclave's MCP server offers `search_documents` and `get_document`. |
+| **MCP token** | A personal secret (`enc_mcp_...`) a member creates so one MCP client can act as them in one workspace, read-only. |
 | **Quantization** | Storing weights in fewer bits (8, 4) to fit a bigger model or leave more memory for the KV cache, at some loss of quality. |

@@ -29,6 +29,16 @@ class RagServiceStub(object):
                 request_serializer=enclave_dot_rag_dot_v1_dot_rag__pb2.AnswerRequest.SerializeToString,
                 response_deserializer=enclave_dot_rag_dot_v1_dot_rag__pb2.AnswerResponse.FromString,
                 _registered_method=True)
+        self.Search = channel.unary_unary(
+                '/enclave.rag.v1.RagService/Search',
+                request_serializer=enclave_dot_rag_dot_v1_dot_rag__pb2.SearchRequest.SerializeToString,
+                response_deserializer=enclave_dot_rag_dot_v1_dot_rag__pb2.SearchResponse.FromString,
+                _registered_method=True)
+        self.DocumentText = channel.unary_unary(
+                '/enclave.rag.v1.RagService/DocumentText',
+                request_serializer=enclave_dot_rag_dot_v1_dot_rag__pb2.DocumentTextRequest.SerializeToString,
+                response_deserializer=enclave_dot_rag_dot_v1_dot_rag__pb2.DocumentTextResponse.FromString,
+                _registered_method=True)
 
 
 class RagServiceServicer(object):
@@ -54,6 +64,24 @@ class RagServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def Search(self, request, context):
+        """Search returns the passages most relevant to a query, after the same visibility filter and
+        Postgres re-check as Answer, without calling a chat model. Used by the MCP server's
+        search_documents tool.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def DocumentText(self, request, context):
+        """DocumentText returns a document's extracted text as sections (one per PDF page or heading).
+        The Core API has already checked that the caller may read the document; the RAG service
+        checks again that it belongs to the workspace, has an allowed visibility and is ready.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_RagServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -66,6 +94,16 @@ def add_RagServiceServicer_to_server(servicer, server):
                     servicer.Answer,
                     request_deserializer=enclave_dot_rag_dot_v1_dot_rag__pb2.AnswerRequest.FromString,
                     response_serializer=enclave_dot_rag_dot_v1_dot_rag__pb2.AnswerResponse.SerializeToString,
+            ),
+            'Search': grpc.unary_unary_rpc_method_handler(
+                    servicer.Search,
+                    request_deserializer=enclave_dot_rag_dot_v1_dot_rag__pb2.SearchRequest.FromString,
+                    response_serializer=enclave_dot_rag_dot_v1_dot_rag__pb2.SearchResponse.SerializeToString,
+            ),
+            'DocumentText': grpc.unary_unary_rpc_method_handler(
+                    servicer.DocumentText,
+                    request_deserializer=enclave_dot_rag_dot_v1_dot_rag__pb2.DocumentTextRequest.FromString,
+                    response_serializer=enclave_dot_rag_dot_v1_dot_rag__pb2.DocumentTextResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -127,6 +165,60 @@ class RagService(object):
             '/enclave.rag.v1.RagService/Answer',
             enclave_dot_rag_dot_v1_dot_rag__pb2.AnswerRequest.SerializeToString,
             enclave_dot_rag_dot_v1_dot_rag__pb2.AnswerResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Search(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/enclave.rag.v1.RagService/Search',
+            enclave_dot_rag_dot_v1_dot_rag__pb2.SearchRequest.SerializeToString,
+            enclave_dot_rag_dot_v1_dot_rag__pb2.SearchResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def DocumentText(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/enclave.rag.v1.RagService/DocumentText',
+            enclave_dot_rag_dot_v1_dot_rag__pb2.DocumentTextRequest.SerializeToString,
+            enclave_dot_rag_dot_v1_dot_rag__pb2.DocumentTextResponse.FromString,
             options,
             channel_credentials,
             insecure,

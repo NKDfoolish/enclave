@@ -215,7 +215,9 @@ sequenceDiagram
 ### 18. View and change AI settings
 
 `api/internal/workspace/{domain,app,infra,transport}/ai.go`. The Core API owns the setting; the
-gateway reads it on every call, so a change applies to the next model call (flow 29).
+gateway reads it on every call, so a change applies to the next model call (flow 29). The same
+row holds `mcp_clients_allowed` (Part 6), which the `mcpaccess` context reads on every MCP call
+(flows 52–55).
 
 ```mermaid
 sequenceDiagram
@@ -227,9 +229,9 @@ sequenceDiagram
 
     B->>API: GET /v1/workspaces/{ws}/ai-settings
     API->>PG: caller's role — admin or staff (client 403, outsider 404)
-    API->>PG: SELECT external_providers, updated_at FROM workspace_ai_settings
-    API-->>B: 200 {external_providers ([] when no row), available_external_providers, updated_at}
-    B->>API: PUT /v1/workspaces/{ws}/ai-settings {"external_providers": ["nvidia"]}
+    API->>PG: SELECT external_providers, mcp_clients_allowed, updated_at FROM workspace_ai_settings
+    API-->>B: 200 {external_providers ([] when no row), mcp_clients_allowed (false when no row), available_external_providers, updated_at}
+    B->>API: PUT /v1/workspaces/{ws}/ai-settings {"external_providers": ["nvidia"], "mcp_clients_allowed"?: true}
     API->>PG: caller's role
     alt not a member
         API-->>B: 404
@@ -237,7 +239,8 @@ sequenceDiagram
         API-->>B: 403
     end
     API->>API: every name a known external provider? sort, remove duplicates — else 400
-    API->>PG: INSERT ... ON CONFLICT (workspace_id) DO UPDATE external_providers, updated_by, updated_at
-    API-->>B: 200 {external_providers, available_external_providers, updated_at}
-    Note over GW,PG: Next model call for this workspace: the gateway reads the new list, so nvidia routes become usable (or, after removal, are skipped at once).
+    API->>PG: current settings (mcp_clients_allowed is kept when the request omits it)
+    API->>PG: INSERT ... ON CONFLICT (workspace_id) DO UPDATE external_providers, mcp_clients_allowed, updated_by, updated_at
+    API-->>B: 200 {external_providers, mcp_clients_allowed, available_external_providers, updated_at}
+    Note over GW,PG: Next model call for this workspace: the gateway reads the new list, so nvidia routes become usable (or, after removal, are skipped at once). Next MCP call: a token works only while mcp_clients_allowed is true.
 ```

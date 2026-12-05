@@ -42,7 +42,8 @@ A table has one writer. Other services may read it, never write it.
 | [invitations](#invitations) | Core API `workspace` | — | 00002 |
 | [documents](#documents) | Core API `document` | RAG worker, RAG server (access re-check), `reindex.py` | 00003 |
 | [outbox_jobs](#outbox_jobs) | Core API (any context, through `platform/outbox`) | — | 00003 |
-| [workspace_ai_settings](#workspace_ai_settings) | Core API `workspace` | gateway (every call) | 00004 |
+| [workspace_ai_settings](#workspace_ai_settings) | Core API `workspace` | gateway (every call), Core API `mcpaccess` (every MCP call) | 00004, 00007 |
+| [mcp_tokens](#mcp_tokens) | Core API `mcpaccess` | — | 00007 |
 | [llm_usage](#llm_usage) | gateway | — (reports, later) | 00004 |
 | [document_index](#document_index) | RAG worker | Core API `document` (shows indexing progress) | 00005, 00006 |
 | [conversations](#conversations) | Core API `chat` | — | 00005 |
@@ -62,6 +63,8 @@ erDiagram
     documents ||--o| document_index : "index state"
     workspaces ||--o| workspace_ai_settings : "AI policy"
     users |o--o{ workspace_ai_settings : "updated_by"
+    workspaces ||--o{ mcp_tokens : "scoped to"
+    users ||--o{ mcp_tokens : "acts as"
     workspaces ||--o{ llm_usage : "billed to"
     workspaces ||--o{ conversations : "contains"
     users ||--o{ conversations : "owns"
@@ -130,7 +133,18 @@ erDiagram
     workspace_ai_settings {
         uuid workspace_id PK,FK
         text_array external_providers
+        boolean mcp_clients_allowed
         uuid updated_by FK
+    }
+    mcp_tokens {
+        uuid id PK
+        uuid workspace_id FK
+        uuid user_id FK
+        text name
+        bytea token_hash UK
+        timestamptz expires_at
+        timestamptz revoked_at
+        timestamptz last_used_at
     }
     llm_usage {
         bigint id PK
@@ -305,11 +319,42 @@ Queries: `api/internal/workspace/infra/queries.sql`, `gateway/internal/llm/infra
 |---|---|---|---|---|
 | `workspace_id` | uuid | no | | Primary key and FK → `workspaces`, cascade. One row per workspace at most. |
 | `external_providers` | text[] | no | `'{}'` | Provider names from the gateway catalog with `"external": true`, e.g. `{nvidia}`. Sorted, no duplicates. Local providers (Ollama) are always allowed and never listed. |
+| `mcp_clients_allowed` | boolean | no | `false` | Whether members may connect MCP clients (Part 6). An MCP client sends what it reads to its own model, outside the gateway, so this is an admin's data-sharing decision. Checked on every MCP call (flows 52–55); turning it off stops every token at its next call. A PUT without the field keeps the current value. |
 | `updated_by` | uuid | yes | | FK → `users`: the admin who saved it last; NULL if that account is gone. |
 | `updated_at` | timestamptz | no | `now()` | |
 
-No row means the default: no external provider. Saving is an upsert
+No row means the default: no external provider, no MCP clients. Saving is an upsert
 (`INSERT ... ON CONFLICT (workspace_id) DO UPDATE`).
+
+### mcp_tokens
+
+Personal tokens that let an MCP client act as one member in one workspace, read-only (Part 6,
+[ADR 0008](adr/0008-mcp-server.md)). Owned by the Core API `mcpaccess` context. Flows: 51 (create,
+list, revoke), 52–55 (every MCP call). Queries: `api/internal/mcpaccess/infra/queries.sql`.
+
+| Column | Type | Null | Default | Meaning |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | Primary key; used to revoke, and logged as `token_id`. |
+| `workspace_id` | uuid | no | | FK → `workspaces`, cascade. The only workspace the token reaches. |
+| `user_id` | uuid | no | | FK → `users`, cascade. The member the client acts as. The token carries no role: the member's current role is looked up on every call, so a demotion or removal applies at once. |
+| `name` | text | no | | 1–100 characters, chosen by the member ("Claude Desktop on laptop"). |
+| `token_hash` | bytea | no | | SHA-256 of the whole secret `enc_mcp_<26 base32 chars>` (128 random bits). The secret is returned once at creation and never stored. Unique: the lookup key on every call. |
+| `created_at` | timestamptz | no | `now()` | |
+| `expires_at` | timestamptz | no | | `created_at` + 1–90 days (default 30). `CHECK (expires_at > created_at)`. |
+| `revoked_at` | timestamptz | yes | | Set when the member revokes it. |
+| `last_used_at` | timestamptz | yes | | Last successful authentication, written at most once a minute per token (the `UPDATE` skips fresher rows), so a busy client does not write on every call. |
+
+A token is **live** while `revoked_at IS NULL AND expires_at > now()`. A member holds at most 5
+live tokens per workspace (checked by the application, `409 too_many_tokens`).
+
+Indexes:
+
+- `UNIQUE (token_hash)` — authentication: find the token behind a presented secret. This is the
+  one query on a tenant table that does not filter by `workspace_id`: the secret is the
+  credential and names its workspace.
+- `mcp_tokens_workspace_user_idx (workspace_id, user_id)` — a member's tokens, for the web UI and
+  the 5-token limit. Every other query filters by both columns, so one member can never list or
+  revoke another's token, admins included.
 
 ### llm_usage
 
@@ -403,6 +448,7 @@ Index: `conversation_messages_conversation_idx (conversation_id, id)` — load a
 | `00004_ai_settings_and_llm_usage.sql` | `workspace_ai_settings`, `llm_usage` |
 | `00005_search_index_and_conversations.sql` | `document_index`, `conversations`, `conversation_messages` |
 | `00006_rag_provenance_and_backfill.sql` | `conversation_messages.source_document_ids`, `document_index.indexed_title`; queues a `document.sync_search_index` job for every ready document (data migration) |
+| `00007_mcp_access.sql` | `workspace_ai_settings.mcp_clients_allowed`, `mcp_tokens` |
 
 ---
 

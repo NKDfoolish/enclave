@@ -32,6 +32,8 @@ import (
 	documentinfra "enclave/api/internal/document/infra"
 	identityapp "enclave/api/internal/identity/app"
 	identityinfra "enclave/api/internal/identity/infra"
+	mcpaccessapp "enclave/api/internal/mcpaccess/app"
+	mcpaccessinfra "enclave/api/internal/mcpaccess/infra"
 	workspaceapp "enclave/api/internal/workspace/app"
 	workspaceinfra "enclave/api/internal/workspace/infra"
 	"enclave/internal/platform/objectstore"
@@ -52,6 +54,7 @@ type testEnv struct {
 	worker      *outbox.Worker
 	searchIndex *recordingIndex
 	answerer    *fakeAnswerer
+	library     *fakeLibrary
 }
 
 // recordingIndex stands in for the RAG service's ingestion queue and records which
@@ -100,6 +103,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	searchIndex := &recordingIndex{}
 	documents := documentapp.NewService(workspaces, documentinfra.NewRepository(pool), store, searchIndex, testMaxDocumentBytes)
 	answerer := &fakeAnswerer{}
+	library := &fakeLibrary{}
 	svc := services{
 		identity: identityapp.NewService(
 			identityinfra.NewRepository(pool),
@@ -109,6 +113,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		workspace: workspaces,
 		document:  documents,
 		chat:      chatapp.NewService(workspaces, documents, answerer, chatinfra.NewRepository(pool)),
+		mcpaccess: mcpaccessapp.NewService(workspaces, workspaces, documents, library, mcpaccessinfra.NewRepository(pool)),
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	server := httptest.NewServer(routes(cfg, logger, svc))
@@ -121,7 +126,7 @@ func newTestEnv(t *testing.T) *testEnv {
 
 	return &testEnv{
 		server: server, pool: pool, store: store, documents: documents, worker: worker,
-		searchIndex: searchIndex, answerer: answerer,
+		searchIndex: searchIndex, answerer: answerer, library: library,
 	}
 }
 

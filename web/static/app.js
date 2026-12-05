@@ -251,6 +251,8 @@ async function openWorkspace(workspaceID) {
   if (isAdmin) {
     await loadInvitations();
   }
+  $("mcp-token-new").hidden = true;
+  await loadMCPTokens();
   currentConversation = null;
   await loadConversations();
   showView("workspace-view");
@@ -483,6 +485,8 @@ async function loadAISettings(isAdmin) {
     label.append(checkbox, ` ${provider}`);
     options.append(label);
   }
+  $("ai-mcp-allowed").checked = settings.mcp_clients_allowed;
+  $("ai-mcp-allowed").disabled = !isAdmin;
   $("ai-settings-save").hidden = !isAdmin;
 }
 
@@ -491,11 +495,66 @@ $("ai-settings-form").addEventListener("submit", (event) => {
   const checked = event.target.querySelectorAll("input[name=provider]:checked");
   const providers = Array.from(checked, (checkbox) => checkbox.value);
   attempt(async () => {
-    await api("PUT", `/v1/workspaces/${currentWorkspace.id}/ai-settings`, { external_providers: providers });
-    notify(providers.length ? `Allowed: ${providers.join(", ")}.` : "Only local models are allowed now.");
+    const mcpAllowed = $("ai-mcp-allowed").checked;
+    await api("PUT", `/v1/workspaces/${currentWorkspace.id}/ai-settings`, {
+      external_providers: providers,
+      mcp_clients_allowed: mcpAllowed,
+    });
+    const models = providers.length ? `Allowed: ${providers.join(", ")}.` : "Only local models are allowed.";
+    notify(`${models} MCP clients ${mcpAllowed ? "allowed" : "not allowed"}.`);
     await loadAISettings(true);
   });
 });
+
+// --- MCP access tokens --------------------------------------------------------------------
+// Every member manages their own tokens; nobody, admins included, sees another member's.
+
+function mcpTokensPath(suffix = "") {
+  return `/v1/workspaces/${currentWorkspace.id}/mcp-tokens${suffix}`;
+}
+
+async function loadMCPTokens() {
+  const { tokens } = await api("GET", mcpTokensPath());
+  const list = $("mcp-token-list");
+  list.replaceChildren();
+  if (tokens.length === 0) {
+    list.append(element("li", "You have no MCP tokens in this workspace.", "muted"));
+  }
+  for (const token of tokens) {
+    const expires = new Date(token.expires_at).toLocaleDateString();
+    const used = token.last_used_at ? `last used ${new Date(token.last_used_at).toLocaleString()}` : "never used";
+    const item = element("li");
+    item.append(
+      element("span", `${token.name} · expires ${expires} · ${used}`),
+      button("Revoke", () => revokeMCPToken(token), "danger"),
+    );
+    list.append(item);
+  }
+}
+
+$("mcp-token-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = new FormData(event.target);
+  attempt(async () => {
+    const created = await api("POST", mcpTokensPath(), {
+      name: form.get("name"),
+      expires_in_days: Number(form.get("days")) || 0,
+    });
+    event.target.reset();
+    $("mcp-token-secret").textContent = created.token;
+    $("mcp-token-new").hidden = false;
+    await loadMCPTokens();
+  });
+});
+
+async function revokeMCPToken(token) {
+  await attempt(async () => {
+    await api("DELETE", mcpTokensPath(`/${token.id}`));
+    $("mcp-token-new").hidden = true;
+    notify(`Token "${token.name}" was revoked.`);
+    await loadMCPTokens();
+  });
+}
 
 async function loadInvitations() {
   const { invitations } = await api("GET", `/v1/workspaces/${currentWorkspace.id}/invitations`);
