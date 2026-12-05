@@ -25,6 +25,7 @@ import (
 	"enclave/internal/platform/redis"
 )
 
+// main runs the gateway and exits with status 1 if it fails.
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if err := run(logger); err != nil {
@@ -33,6 +34,8 @@ func main() {
 	}
 }
 
+// run loads the config and catalog, connects every dependency, serves HTTP and shuts down on a
+// signal.
 func run(logger *slog.Logger) error {
 	cfg, err := config.Load()
 	if err != nil {

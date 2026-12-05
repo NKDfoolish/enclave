@@ -45,11 +45,11 @@ object) is described in [docs/database.md](../database.md).
 | 18 | [View and change AI settings](workspaces.md#18-view-and-change-ai-settings) | `GET`, `PUT .../ai-settings` | `workspace/app/ai.go` |
 | 19 | [Upload a document](documents.md#19-upload-a-document) | `POST .../documents`, `.../complete` | `CreateUpload`, `CompleteUpload` |
 | 20 | [Content check](documents.md#20-content-check-background) | outbox job `document.validate_upload` | `document/app/jobs.go` `ValidateUpload` |
-| 21 | [List documents](documents.md#21-list-documents) | `GET .../documents` | `document/app/service.go` `List` |
-| 22 | [View one document](documents.md#22-view-one-document) | `GET .../documents/{doc}` | `Get` |
+| 21 | [List documents](documents.md#21-list-documents) | `GET .../documents` | `document/app/service.go` `ListDocuments` |
+| 22 | [View one document](documents.md#22-view-one-document) | `GET .../documents/{doc}` | `GetDocument` |
 | 23 | [Download a document](documents.md#23-download-a-document) | `GET .../documents/{doc}/download` | `DownloadURL` |
-| 24 | [Rename, share and unshare](documents.md#24-rename-share-and-unshare) | `PATCH .../documents/{doc}` | `Update` |
-| 25 | [Delete a document](documents.md#25-delete-a-document) | `DELETE .../documents/{doc}` | `Delete` |
+| 24 | [Rename, share and unshare](documents.md#24-rename-share-and-unshare) | `PATCH .../documents/{doc}` | `UpdateDocument` |
+| 25 | [Delete a document](documents.md#25-delete-a-document) | `DELETE .../documents/{doc}` | `DeleteDocument` |
 | 26 | [Abandoned upload sweep](documents.md#26-abandoned-upload-sweep) | ticker, every 10 min | `CleanupAbandonedUploads` |
 | 27 | [Outbox worker](outbox.md#27-outbox-worker) | poll loop, every second | `internal/platform/outbox/outbox.go` |
 | 28 | [Gateway startup](gateway.md#28-gateway-startup) | process start | `gateway/cmd/gateway/main.go` |

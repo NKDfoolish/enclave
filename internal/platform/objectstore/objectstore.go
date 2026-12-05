@@ -37,6 +37,7 @@ type Store struct {
 	presigner *s3.PresignClient
 }
 
+// New returns a Store for the bucket in cfg.
 func New(cfg Config) *Store {
 	publicEndpoint := cfg.PublicEndpoint
 	if publicEndpoint == "" {
@@ -49,6 +50,7 @@ func New(cfg Config) *Store {
 	}
 }
 
+// newClient returns an S3 client for endpoint using path-style URLs.
 func newClient(cfg Config, endpoint string) *s3.Client {
 	return s3.New(s3.Options{
 		Region:       cfg.Region,
@@ -160,6 +162,7 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
+// isNotFound reports whether err means the object does not exist.
 func isNotFound(err error) bool {
 	var apiErr smithy.APIError
 	if errors.As(err, &apiErr) {

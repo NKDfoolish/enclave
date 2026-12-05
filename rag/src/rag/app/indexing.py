@@ -25,13 +25,23 @@ log = logging.getLogger("rag.indexing")
 
 
 class DocumentSource(Protocol):
-    def get(self, document_id: str) -> DocumentRecord | None: ...
-    def index_state(self, document_id: str) -> IndexState | None: ...
-    def save_index(self, document_id: str, **fields) -> None: ...
+    """Reads document rows and stores their index state."""
+
+    def get(self, document_id: str) -> DocumentRecord | None:
+        """Return the document row, or None if it was deleted."""
+
+    def index_state(self, document_id: str) -> IndexState | None:
+        """Return how the document was last indexed, or None if never."""
+
+    def save_index(self, document_id: str, **fields) -> None:
+        """Insert or update the document's index state with the given fields."""
 
 
 class FileSource(Protocol):
-    def read(self, key: str) -> bytes: ...
+    """Reads uploaded files from object storage."""
+
+    def read(self, key: str) -> bytes:
+        """Return the bytes stored under key."""
 
 
 # Turns a file's bytes into sections; raises ParseError for unreadable files.
@@ -39,24 +49,38 @@ Parser = Callable[[str, bytes], list[Section]]
 
 
 class Embedder(Protocol):
+    """Turns texts into embedding vectors with a known model."""
+
     embedding_model: str
 
     def embed(
         self, texts: list[str], input_type: str, workspace_id: str, request_id: str = ""
-    ) -> list[list[float]]: ...
+    ) -> list[list[float]]:
+        """Return one vector per text, embedded for input_type ("query" or "passage")."""
 
 
 class ChunkIndex(Protocol):
-    def ensure_collection(self, dimension: int) -> None: ...
+    """Stores chunk vectors and their payload in the vector database."""
+
+    def ensure_collection(self, dimension: int) -> None:
+        """Create the collection for vectors of this dimension if it does not exist."""
+
     def replace_document(
         self, document_id: str, workspace_id: str, visibility: str, chunks: list[Chunk], vectors
-    ) -> None: ...
-    def set_visibility(self, document_id: str, visibility: str) -> None: ...
-    def delete_document(self, document_id: str) -> None: ...
+    ) -> None:
+        """Replace all chunks of a document with the given chunks and vectors."""
+
+    def set_visibility(self, document_id: str, visibility: str) -> None:
+        """Change the visibility stored with every chunk of a document."""
+
+    def delete_document(self, document_id: str) -> None:
+        """Delete every chunk of a document."""
 
 
 @dataclass(frozen=True)
 class SyncResult:
+    """What one sync did to a document."""
+
     # "indexed", "refreshed" (only visibility changed), "removed" or "failed".
     outcome: str
     chunks: int = 0
@@ -64,6 +88,8 @@ class SyncResult:
 
 
 class Indexer:
+    """Keeps the vector index in step with the documents table, one document at a time."""
+
     def __init__(
         self,
         documents: DocumentSource,
@@ -79,8 +105,11 @@ class Indexer:
         self._index = index
 
     def sync(self, document_id: str) -> SyncResult:
-        """Brings the index in line with the document. Raises on failures worth retrying (the
-        gateway or a store is down); records and returns permanent failures."""
+        """Bring the index in line with the document.
+
+        Raises on failures worth retrying (the gateway or a store is down); records and
+        returns permanent failures.
+        """
         document = self._documents.get(document_id)
         if document is None or not document.is_searchable:
             self._index.delete_document(document_id)
@@ -143,6 +172,7 @@ class Indexer:
             self._fail(document, error)
 
     def _is_current(self, state: IndexState | None, document: DocumentRecord) -> bool:
+        """Return True if the index already matches this content, title and model."""
         return (
             state is not None
             and state.status == "indexed"
@@ -152,12 +182,14 @@ class Indexer:
         )
 
     def _chunks(self, document: DocumentRecord) -> list[Chunk]:
+        """Read the stored file, check it is the validated upload, and split it into chunks."""
         data = self._files.read(document.storage_key)
         if hashlib.sha256(data).digest() != document.sha256:
             raise ParseError("stored file differs from validated upload")
         return chunk_sections(self._parse(document.content_type, data))
 
     def _fail(self, document: DocumentRecord, error: str) -> SyncResult:
+        """Remove the document's chunks and record why it cannot be indexed."""
         log.warning("cannot index document %s: %s", document.id, error)
         self._index.delete_document(document.id)
         self._documents.save_index(

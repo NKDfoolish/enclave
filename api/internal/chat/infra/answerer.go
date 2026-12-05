@@ -20,10 +20,12 @@ type Answerer struct {
 	rag *ragclient.Client
 }
 
+// NewAnswerer returns an Answerer that calls the RAG service through rag.
 func NewAnswerer(rag *ragclient.Client) *Answerer {
 	return &Answerer{rag: rag}
 }
 
+// Answer streams an answer from the RAG service and passes each event to onEvent.
 func (a *Answerer) Answer(ctx context.Context, req app.AnswerRequest, onEvent func(app.AnswerEvent) error) error {
 	request := &ragv1.AnswerRequest{
 		WorkspaceId: req.WorkspaceID.String(),
@@ -47,6 +49,7 @@ func (a *Answerer) Answer(ctx context.Context, req app.AnswerRequest, onEvent fu
 	return classify(err)
 }
 
+// toEvent converts one gRPC answer message into an app.AnswerEvent.
 func toEvent(resp *ragv1.AnswerResponse) (app.AnswerEvent, error) {
 	switch event := resp.GetEvent().(type) {
 	case *ragv1.AnswerResponse_Sources:

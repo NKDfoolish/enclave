@@ -17,6 +17,7 @@ type tokenCounter struct {
 	outputRunes int
 }
 
+// newTokenCounter starts a counter with the input size of req.
 func newTokenCounter(req domain.ChatRequest) *tokenCounter {
 	counter := &tokenCounter{}
 	for _, message := range req.Messages {
@@ -25,6 +26,7 @@ func newTokenCounter(req domain.ChatRequest) *tokenCounter {
 	return counter
 }
 
+// add counts a streamed chunk and keeps any usage the provider reported.
 func (c *tokenCounter) add(chunk domain.Chunk) {
 	c.outputRunes += utf8.RuneCountInString(chunk.Content)
 	if chunk.Usage != nil {
@@ -95,6 +97,7 @@ func errorCode(err error) string {
 	}
 }
 
+// totalRunes returns the number of characters in texts.
 func totalRunes(texts []string) int {
 	total := 0
 	for _, text := range texts {

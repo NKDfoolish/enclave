@@ -20,21 +20,28 @@ _KEYWORD_FIELDS = ("workspace_id", "document_id", "visibility")
 
 
 def point_id(document_id: str, chunk_index: int) -> str:
+    """Return a stable point ID, so re-indexing overwrites the same points."""
     return str(uuid.uuid5(_POINT_NAMESPACE, f"{document_id}:{chunk_index}"))
 
 
 def collection_name(embedding_model: str) -> str:
+    """Return the collection for an embedding model; each model gets its own."""
     return "chunks_" + "".join(c if c.isalnum() or c in "-_" else "_" for c in embedding_model)
 
 
 class VectorStore:
+    """Stores and searches chunk vectors in Qdrant."""
+
     def __init__(self, url: str, embedding_model: str):
         self._client = QdrantClient(url=url, timeout=30)
         self.collection = collection_name(embedding_model)
 
     def ensure_collection(self, dimension: int) -> None:
-        """Creates the collection on first use. An existing one with another dimension means
-        the configuration changed without a new collection name: refuse rather than mix."""
+        """Create the collection on first use.
+
+        An existing one with another dimension means the configuration changed without a new
+        collection name: refuse rather than mix.
+        """
         if self._client.collection_exists(self.collection):
             existing = self._client.get_collection(self.collection).config.params.vectors.size
             if existing != dimension:
@@ -63,8 +70,10 @@ class VectorStore:
         chunks: list[Chunk],
         vectors: list[list[float]],
     ) -> None:
-        """Writes the document's chunks, then removes chunks left over from a longer earlier
-        version. Upserting first means search never sees the document missing."""
+        """Write the document's chunks, then remove chunks left over from a longer version.
+
+        Upserting first means search never sees the document missing.
+        """
         points = [
             models.PointStruct(
                 id=point_id(document_id, chunk.index),
@@ -98,6 +107,7 @@ class VectorStore:
         )
 
     def set_visibility(self, document_id: str, visibility: str) -> None:
+        """Change the visibility stored with every chunk of a document."""
         if not self._client.collection_exists(self.collection):
             return
         self._client.set_payload(
@@ -108,6 +118,7 @@ class VectorStore:
         )
 
     def delete_document(self, document_id: str) -> None:
+        """Delete every chunk of a document."""
         if not self._client.collection_exists(self.collection):
             return
         self._client.delete(
@@ -151,6 +162,7 @@ class VectorStore:
         ]
 
     def count(self, document_id: str) -> int:
+        """Return the number of chunks stored for a document."""
         if not self._client.collection_exists(self.collection):
             return 0
         return self._client.count(
@@ -161,4 +173,5 @@ class VectorStore:
 
 
 def _match(key: str, value: str) -> models.FieldCondition:
+    """Return a Qdrant condition that key equals value."""
     return models.FieldCondition(key=key, match=models.MatchValue(value=value))

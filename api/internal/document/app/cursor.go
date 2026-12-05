@@ -53,6 +53,7 @@ func DecodeCursor(token string) (*Cursor, error) {
 	return &Cursor{CreatedAt: time.UnixMicro(createdAt), ID: parsedID}, nil
 }
 
+// clampPageSize returns the default page size for limit <= 0 and caps larger values at maxPageSize.
 func clampPageSize(limit int) int {
 	if limit <= 0 {
 		return defaultPageSize

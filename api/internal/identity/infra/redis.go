@@ -16,13 +16,18 @@ type RevocationStore struct {
 	client *goredis.Client
 }
 
+// NewRevocationStore returns a RevocationStore backed by client.
 func NewRevocationStore(client *goredis.Client) *RevocationStore {
 	return &RevocationStore{client: client}
 }
 
+// revokedFamilyKey is the Redis key that marks a token family as revoked.
 func revokedFamilyKey(familyID string) string { return "auth:revoked-family:" + familyID }
-func usedRefreshKey(tokenID string) string    { return "auth:used-refresh:" + tokenID }
 
+// usedRefreshKey is the Redis key that marks a refresh token as already used.
+func usedRefreshKey(tokenID string) string { return "auth:used-refresh:" + tokenID }
+
+// RevokeFamily marks a token family revoked for ttl, the lifetime of its longest token.
 func (s *RevocationStore) RevokeFamily(ctx context.Context, familyID string, ttl time.Duration) error {
 	if err := s.client.Set(ctx, revokedFamilyKey(familyID), "1", ttl).Err(); err != nil {
 		return fmt.Errorf("set revoked family: %w", err)
@@ -30,6 +35,7 @@ func (s *RevocationStore) RevokeFamily(ctx context.Context, familyID string, ttl
 	return nil
 }
 
+// IsFamilyRevoked reports whether a token family has been revoked.
 func (s *RevocationStore) IsFamilyRevoked(ctx context.Context, familyID string) (bool, error) {
 	count, err := s.client.Exists(ctx, revokedFamilyKey(familyID)).Result()
 	if err != nil {

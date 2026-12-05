@@ -4,7 +4,7 @@ from rag.app.answering import (
     AnswerDone,
     Answerer,
     AnswerText,
-    InvalidQuestion,
+    InvalidQuestionError,
     Question,
     SourcesFound,
 )
@@ -161,7 +161,7 @@ def test_stopping_early_closes_the_model_stream():
 def test_invalid_questions_are_rejected(bad):
     sut, _, _, _ = answerer([], {})
 
-    with pytest.raises(InvalidQuestion):
+    with pytest.raises(InvalidQuestionError):
         list(sut.answer(bad))
 
 

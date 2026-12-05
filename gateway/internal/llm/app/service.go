@@ -88,6 +88,7 @@ type Service struct {
 	now               func() time.Time
 }
 
+// NewService builds the gateway service from opts.
 func NewService(opts Options) *Service {
 	return &Service{
 		catalog:           opts.Catalog,
@@ -295,6 +296,7 @@ func (s *Service) allowedRoutes(ctx context.Context, workspaceID uuid.UUID, alia
 	return routes, nil
 }
 
+// takeRateLimit takes one request from the workspace's rate limit, or returns a RateLimitError.
 func (s *Service) takeRateLimit(ctx context.Context, workspaceID uuid.UUID) error {
 	allowed, retryAfter, err := s.limiter.Allow(ctx, workspaceID)
 	if err != nil {
@@ -307,11 +309,13 @@ func (s *Service) takeRateLimit(ctx context.Context, workspaceID uuid.UUID) erro
 	return nil
 }
 
+// hasChatProvider reports whether a chat client is configured for the named provider.
 func (s *Service) hasChatProvider(name string) bool {
 	_, ok := s.chatProviders[name]
 	return ok
 }
 
+// hasEmbedder reports whether an embedding client is configured for the named provider.
 func (s *Service) hasEmbedder(name string) bool {
 	_, ok := s.embedders[name]
 	return ok

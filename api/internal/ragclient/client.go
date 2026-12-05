@@ -46,6 +46,7 @@ func New(addr, serviceToken string, opts ...grpc.DialOption) (*Client, error) {
 	}, nil
 }
 
+// Close closes the gRPC connection.
 func (c *Client) Close() error {
 	return c.conn.Close()
 }

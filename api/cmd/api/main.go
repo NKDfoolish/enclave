@@ -32,6 +32,7 @@ import (
 
 const abandonedUploadSweepInterval = 10 * time.Minute
 
+// main runs the Core API and exits with status 1 if it fails.
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if err := run(logger); err != nil {
@@ -40,6 +41,7 @@ func main() {
 	}
 }
 
+// run loads the config, connects every dependency, serves HTTP and shuts down cleanly on a signal.
 func run(logger *slog.Logger) error {
 	cfg, err := config.Load()
 	if err != nil {

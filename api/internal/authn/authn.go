@@ -17,6 +17,7 @@ type Principal struct {
 
 type ctxKey struct{}
 
+// WithPrincipal returns a copy of ctx that carries the authenticated caller p.
 func WithPrincipal(ctx context.Context, p Principal) context.Context {
 	return context.WithValue(ctx, ctxKey{}, p)
 }

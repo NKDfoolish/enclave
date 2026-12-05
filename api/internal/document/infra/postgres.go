@@ -30,6 +30,7 @@ type Repository struct {
 	queries *db.Queries
 }
 
+// NewRepository returns a Repository backed by pool.
 func NewRepository(pool *pgxpool.Pool) *Repository {
 	return &Repository{pool: pool, queries: db.New(pool)}
 }
@@ -68,7 +69,8 @@ func toDocument(row db.Document, indexStatus, indexError *string) domain.Documen
 	return doc
 }
 
-func (r *Repository) Create(ctx context.Context, doc domain.Document) (domain.Document, error) {
+// CreateDocument inserts a new document row.
+func (r *Repository) CreateDocument(ctx context.Context, doc domain.Document) (domain.Document, error) {
 	row, err := r.queries.CreateDocument(ctx, db.CreateDocumentParams{
 		ID:          doc.ID,
 		WorkspaceID: doc.WorkspaceID,
@@ -87,10 +89,12 @@ func (r *Repository) Create(ctx context.Context, doc domain.Document) (domain.Do
 	return toDocument(row, nil, nil), nil // a new document has no index state
 }
 
-func (r *Repository) Get(ctx context.Context, workspaceID, documentID uuid.UUID) (domain.Document, error) {
+// Document returns a document in a workspace, or domain.ErrNotFound.
+func (r *Repository) Document(ctx context.Context, workspaceID, documentID uuid.UUID) (domain.Document, error) {
 	return getDocument(ctx, r.queries, workspaceID, documentID)
 }
 
+// getDocument loads a document with q, so it works both inside and outside a transaction.
 func getDocument(ctx context.Context, q *db.Queries, workspaceID, documentID uuid.UUID) (domain.Document, error) {
 	row, err := q.Document(ctx, db.DocumentParams{WorkspaceID: workspaceID, ID: documentID})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -102,7 +106,8 @@ func getDocument(ctx context.Context, q *db.Queries, workspaceID, documentID uui
 	return toDocument(row.Document, row.IndexStatus, row.IndexError), nil
 }
 
-func (r *Repository) GetByID(ctx context.Context, documentID uuid.UUID) (domain.Document, error) {
+// DocumentByID returns a document by ID alone; only background jobs, which have no workspace, use it.
+func (r *Repository) DocumentByID(ctx context.Context, documentID uuid.UUID) (domain.Document, error) {
 	row, err := r.queries.DocumentByID(ctx, documentID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Document{}, domain.ErrNotFound
@@ -113,7 +118,8 @@ func (r *Repository) GetByID(ctx context.Context, documentID uuid.UUID) (domain.
 	return toDocument(row.Document, row.IndexStatus, row.IndexError), nil
 }
 
-func (r *Repository) List(ctx context.Context, q app.ListQuery) ([]domain.Document, error) {
+// Documents returns one page of documents matching q, newest first.
+func (r *Repository) Documents(ctx context.Context, q app.ListQuery) ([]domain.Document, error) {
 	params := db.ListDocumentsParams{
 		WorkspaceID:     q.WorkspaceID,
 		SharedReadyOnly: q.SharedReadyOnly,
@@ -201,10 +207,10 @@ func (r *Repository) MarkFailed(ctx context.Context, documentID uuid.UUID, reaso
 	})
 }
 
-// Delete removes the row, which blocks access at once, and queues deleting the stored file
+// DeleteDocument removes the row, which blocks access at once, and queues deleting the stored file
 // and the document's search index entries. All happen in one transaction: there is never a
 // deleted document whose file or passages are forgotten.
-func (r *Repository) Delete(ctx context.Context, workspaceID, documentID uuid.UUID, deleteFile, syncIndex outbox.Job) error {
+func (r *Repository) DeleteDocument(ctx context.Context, workspaceID, documentID uuid.UUID, deleteFile, syncIndex outbox.Job) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		deleted, err := r.queries.WithTx(tx).DeleteDocument(ctx, db.DeleteDocumentParams{
 			WorkspaceID: workspaceID, ID: documentID,
@@ -222,8 +228,8 @@ func (r *Repository) Delete(ctx context.Context, workspaceID, documentID uuid.UU
 	})
 }
 
-// InWorkspace returns the documents among ids that exist in the workspace, in any order.
-func (r *Repository) InWorkspace(ctx context.Context, workspaceID uuid.UUID, ids []uuid.UUID) ([]domain.Document, error) {
+// DocumentsInWorkspace returns the documents among ids that exist in the workspace, in any order.
+func (r *Repository) DocumentsInWorkspace(ctx context.Context, workspaceID uuid.UUID, ids []uuid.UUID) ([]domain.Document, error) {
 	rows, err := r.queries.DocumentsInWorkspace(ctx, db.DocumentsInWorkspaceParams{WorkspaceID: workspaceID, Ids: ids})
 	if err != nil {
 		return nil, fmt.Errorf("select documents: %w", err)
@@ -235,6 +241,7 @@ func (r *Repository) InWorkspace(ctx context.Context, workspaceID uuid.UUID, ids
 	return docs, nil
 }
 
+// AbandonedUploads returns up to limit uploads still pending since before createdBefore.
 func (r *Repository) AbandonedUploads(ctx context.Context, createdBefore time.Time, limit int) ([]domain.Document, error) {
 	rows, err := r.queries.AbandonedUploads(ctx, db.AbandonedUploadsParams{
 		CreatedAt: createdBefore,
@@ -250,6 +257,8 @@ func (r *Repository) AbandonedUploads(ctx context.Context, createdBefore time.Ti
 	return docs, nil
 }
 
+// DeleteAbandonedUpload deletes a pending upload's row and enqueues cleanup in the same
+// transaction.
 func (r *Repository) DeleteAbandonedUpload(ctx context.Context, documentID uuid.UUID, cleanup outbox.Job) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		deleted, err := r.queries.WithTx(tx).DeleteAbandonedUpload(ctx, documentID)

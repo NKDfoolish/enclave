@@ -16,6 +16,7 @@ type aiSettingsResponse struct {
 	UpdatedAt *time.Time `json:"updated_at"`
 }
 
+// newAISettingsResponse converts AI settings into their JSON shape.
 func newAISettingsResponse(settings domain.AISettings) aiSettingsResponse {
 	response := aiSettingsResponse{
 		ExternalProviders:          providerNames(settings.ExternalProviders),
@@ -27,6 +28,7 @@ func newAISettingsResponse(settings domain.AISettings) aiSettingsResponse {
 	return response
 }
 
+// providerNames converts providers to their string names.
 func providerNames(providers []domain.ExternalProvider) []string {
 	names := make([]string, len(providers))
 	for i, provider := range providers {
@@ -35,13 +37,14 @@ func providerNames(providers []domain.ExternalProvider) []string {
 	return names
 }
 
+// getAISettings handles GET .../ai-settings.
 func (h *Handler) getAISettings(w http.ResponseWriter, r *http.Request) {
 	workspaceID, ok := pathID(w, r, "workspaceID")
 	if !ok {
 		return
 	}
 
-	settings, err := h.service.AISettings(r.Context(), caller(r), workspaceID)
+	settings, err := h.service.GetAISettings(r.Context(), caller(r), workspaceID)
 	if err != nil {
 		h.writeError(w, r, err)
 		return
@@ -49,6 +52,7 @@ func (h *Handler) getAISettings(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, http.StatusOK, newAISettingsResponse(settings))
 }
 
+// updateAISettings handles PUT .../ai-settings.
 func (h *Handler) updateAISettings(w http.ResponseWriter, r *http.Request) {
 	workspaceID, ok := pathID(w, r, "workspaceID")
 	if !ok {

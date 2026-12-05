@@ -126,6 +126,7 @@ var (
 	ErrAllProvidersFailed = errors.New("all providers failed")
 )
 
+// invalid wraps ErrInvalidRequest with a message safe to show the caller.
 func invalid(message string) error {
 	return fmt.Errorf("%w: %s", ErrInvalidRequest, message)
 }

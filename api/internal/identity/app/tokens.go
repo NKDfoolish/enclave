@@ -41,6 +41,7 @@ type TokenPair struct {
 	RefreshExpiresAt time.Time
 }
 
+// issueTokenPair signs a new access token and refresh token in the given token family.
 func (s *Service) issueTokenPair(userID uuid.UUID, email, familyID string) (TokenPair, error) {
 	now := s.now()
 	access, accessExpiresAt, err := s.signToken(userID, email, tokenUseAccess, familyID, now, s.accessTTL)
@@ -59,6 +60,7 @@ func (s *Service) issueTokenPair(userID uuid.UUID, email, familyID string) (Toke
 	}, nil
 }
 
+// signToken signs one Ed25519 JWT and returns it with its expiry time.
 func (s *Service) signToken(userID uuid.UUID, email, tokenUse, familyID string, now time.Time, ttl time.Duration) (string, time.Time, error) {
 	expiresAt := now.Add(ttl)
 	claims := tokenClaims{
@@ -116,6 +118,7 @@ func (s *Service) familyOf(raw string) (string, bool) {
 	return claims.FamilyID, true
 }
 
+// publicKeyFunc gives the JWT parser the public key that verifies signatures.
 func (s *Service) publicKeyFunc(*jwt.Token) (any, error) {
 	return s.signingKey.Public().(ed25519.PublicKey), nil
 }

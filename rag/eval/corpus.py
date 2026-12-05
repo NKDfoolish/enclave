@@ -14,12 +14,15 @@ from tests.pdf import make_pdf
 
 @dataclass(frozen=True)
 class SampleDocument:
+    """One document of the evaluation corpus."""
+
     title: str
     filename: str
     visibility: str  # "internal" or "client_common"
     text: str  # the document's full text, also used as evaluation context
 
     def content(self) -> bytes:
+        """Return the file bytes in the format its filename names."""
         if self.filename.endswith(".md"):
             return self.text.encode()
         if self.filename.endswith(".pdf"):
@@ -33,6 +36,7 @@ def _docx(text: str) -> bytes:
     table_rows: list[list[str]] = []
 
     def flush_table() -> None:
+        """Add the collected table rows to the document as one table."""
         if not table_rows:
             return
         table = document.add_table(rows=len(table_rows), cols=len(table_rows[0]))

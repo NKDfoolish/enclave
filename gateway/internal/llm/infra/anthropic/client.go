@@ -45,6 +45,7 @@ type Client struct {
 	client   sdk.Client
 }
 
+// New returns an Anthropic client built from opts.
 func New(opts Options) *Client {
 	client := sdk.NewClient(
 		// Configuration comes from the gateway's catalog only, never from ANTHROPIC_*
@@ -59,6 +60,7 @@ func New(opts Options) *Client {
 	return &Client{provider: opts.Provider, client: client}
 }
 
+// StreamChat starts a streamed message with the Anthropic Messages API.
 func (c *Client) StreamChat(ctx context.Context, model string, req domain.ChatRequest) (app.ChatStream, error) {
 	params := sdk.MessageNewParams{
 		Model:     model,
@@ -127,6 +129,7 @@ func (s *chatStream) Next() (domain.Chunk, error) {
 	return domain.Chunk{}, io.EOF
 }
 
+// Close stops the stream and releases its connection.
 func (s *chatStream) Close() error {
 	return s.stream.Close()
 }

@@ -24,10 +24,12 @@ type Policies struct {
 	queries *db.Queries
 }
 
+// NewPolicies returns Policies backed by pool.
 func NewPolicies(pool *pgxpool.Pool) *Policies {
 	return &Policies{queries: db.New(pool)}
 }
 
+// Policy reads a workspace's AI settings; a workspace without a row allows no external providers.
 func (p *Policies) Policy(ctx context.Context, workspaceID uuid.UUID) (domain.Policy, error) {
 	external, err := p.queries.Policy(ctx, workspaceID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -44,10 +46,12 @@ type UsageRecorder struct {
 	queries *db.Queries
 }
 
+// NewUsageRecorder returns a UsageRecorder backed by pool.
 func NewUsageRecorder(pool *pgxpool.Pool) *UsageRecorder {
 	return &UsageRecorder{queries: db.New(pool)}
 }
 
+// Record inserts one row into llm_usage.
 func (u *UsageRecorder) Record(ctx context.Context, record domain.UsageRecord) error {
 	var firstTokenMS *int
 	if record.FirstToken != nil {

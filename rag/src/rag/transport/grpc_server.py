@@ -10,7 +10,7 @@ from enclave.rag.v1 import rag_pb2, rag_pb2_grpc
 from rag.app.answering import (
     Answerer,
     AnswerText,
-    InvalidQuestion,
+    InvalidQuestionError,
     Question,
     SourcesFound,
 )
@@ -23,6 +23,8 @@ log = logging.getLogger("rag.grpc")
 
 
 class RagService(rag_pb2_grpc.RagServiceServicer):
+    """The gRPC RagService: Ping and streamed Answer."""
+
     def __init__(self, answerer: Answerer | None, service_token: str):
         if not service_token:
             raise ValueError("empty RAG service token")
@@ -30,10 +32,12 @@ class RagService(rag_pb2_grpc.RagServiceServicer):
         # None only in tests that exercise Ping alone.
         self._answerer = answerer
 
-    def Ping(self, request: rag_pb2.PingRequest, context: grpc.ServicerContext):
+    def Ping(self, request: rag_pb2.PingRequest, context: grpc.ServicerContext):  # noqa: N802 (gRPC name)
+        """Echo the message back; used to check the service is reachable."""
         return rag_pb2.PingResponse(message=request.message, service=SERVICE_NAME)
 
-    def Answer(self, request: rag_pb2.AnswerRequest, context: grpc.ServicerContext):
+    def Answer(self, request: rag_pb2.AnswerRequest, context: grpc.ServicerContext):  # noqa: N802 (gRPC name)
+        """Check the service token, then stream the answer events for a question."""
         authorization = dict(context.invocation_metadata()).get("authorization", "")
         if not hmac.compare_digest(authorization.encode(), self._authorization):
             context.abort(grpc.StatusCode.UNAUTHENTICATED, "invalid service credential")
@@ -53,7 +57,7 @@ class RagService(rag_pb2_grpc.RagServiceServicer):
                     log.info("answer %s cancelled by the caller", request.request_id)
                     return
                 yield _to_proto(event)
-        except InvalidQuestion as exc:
+        except InvalidQuestionError as exc:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
         except GatewayError as exc:
             # Not retryable means a setting blocks the call (e.g. the workspace allows no
@@ -70,6 +74,7 @@ class RagService(rag_pb2_grpc.RagServiceServicer):
 
 
 def _to_proto(event) -> rag_pb2.AnswerResponse:
+    """Convert an answer event into its protobuf message."""
     if isinstance(event, SourcesFound):
         return rag_pb2.AnswerResponse(
             sources=rag_pb2.Sources(

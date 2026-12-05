@@ -30,6 +30,7 @@ type Job struct {
 	Payload json.RawMessage
 }
 
+// NewJob encodes payload as JSON into a job of the given kind.
 func NewJob(kind string, payload any) (Job, error) {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -70,6 +71,7 @@ type Worker struct {
 	leaseDuration  time.Duration
 }
 
+// NewWorker returns a Worker with no handlers; register them with Handle before Run.
 func NewWorker(pool *pgxpool.Pool, logger *slog.Logger) *Worker {
 	return &Worker{
 		pool:           pool,
@@ -246,6 +248,7 @@ func (w *Worker) finish(ctx context.Context, job leasedJob, handlerErr error) er
 	return nil
 }
 
+// warnIfLeaseLost logs when an update matched no row, meaning another worker took the job.
 func (w *Worker) warnIfLeaseLost(rowsAffected int64, job leasedJob) {
 	if rowsAffected == 0 {
 		w.logger.Warn("outbox lease lost before finishing; another worker owns the job now", "job_id", job.id, "kind", job.kind)
@@ -267,6 +270,7 @@ func Backoff(attempts int) time.Duration {
 	return half + rand.N(half+1) //nolint:gosec // jitter needs spread, not unpredictability
 }
 
+// kinds returns the job kinds this worker has handlers for.
 func (w *Worker) kinds() []string {
 	kinds := make([]string, 0, len(w.handlers))
 	for kind := range w.handlers {

@@ -21,6 +21,7 @@ func ExternalProviders() []ExternalProvider {
 	return []ExternalProvider{ProviderAnthropic, ProviderNVIDIA, ProviderOpenAI}
 }
 
+// ParseExternalProvider converts s to an ExternalProvider and reports whether it is known.
 func ParseExternalProvider(s string) (ExternalProvider, bool) {
 	provider := ExternalProvider(s)
 	return provider, slices.Contains(ExternalProviders(), provider)
@@ -35,12 +36,14 @@ type AISettings struct {
 	UpdatedAt time.Time
 }
 
-// CanManageAISettings: choosing where content may be sent is an admin decision.
+// CanManageAISettings reports whether the role may change AI settings: choosing where content may
+// be sent is an admin decision.
 func (r Role) CanManageAISettings() bool {
 	return r == RoleAdmin
 }
 
-// CanViewAISettings: staff see the policy so they know which models their questions reach.
+// CanViewAISettings reports whether the role may read AI settings: staff see the policy so they
+// know which models their questions reach.
 func (r Role) CanViewAISettings() bool {
 	return r == RoleAdmin || r == RoleStaff
 }

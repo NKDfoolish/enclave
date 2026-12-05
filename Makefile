@@ -95,7 +95,9 @@ setup: ## Install Python dependencies
 lint: ## Lint Go, Python and protos
 	buf lint
 	$(GOLANGCI_LINT) run ./...
+	go run ./scripts/doccheck api gateway internal web scripts
 	cd rag && uv run ruff check . && uv run ruff format --check .
+	python3 scripts/pydoccheck.py rag/src rag/eval
 
 fmt: ## Format Go and Python code
 	gofmt -w api gateway mcp

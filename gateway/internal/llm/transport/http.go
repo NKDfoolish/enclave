@@ -39,6 +39,7 @@ type Handler struct {
 	logger  *slog.Logger
 }
 
+// NewHandler returns the HTTP handler for the gateway's OpenAI-compatible routes.
 func NewHandler(service *app.Service, logger *slog.Logger) *Handler {
 	return &Handler{service: service, logger: logger}
 }
@@ -85,6 +86,7 @@ type chatCompletionRequest struct {
 	} `json:"response_format"`
 }
 
+// chatCompletions handles POST /v1/chat/completions, streamed or not.
 func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	call, ok := call(w, r)
 	if !ok {
@@ -152,11 +154,13 @@ type collectOutput struct {
 	usage  *domain.Usage
 }
 
+// Begin records the route that will answer.
 func (o *collectOutput) Begin(route domain.Route) error {
 	o.route = route
 	return nil
 }
 
+// Write collects a chunk for the single response sent at the end.
 func (o *collectOutput) Write(chunk domain.Chunk) error {
 	o.text = append(o.text, chunk.Content...)
 	if chunk.FinishReason != "" {
@@ -177,6 +181,7 @@ type embeddingsRequest struct {
 	EncodingFormat string `json:"encoding_format"`
 }
 
+// embeddings handles POST /v1/embeddings.
 func (h *Handler) embeddings(w http.ResponseWriter, r *http.Request) {
 	call, ok := call(w, r)
 	if !ok {
@@ -202,6 +207,7 @@ func (h *Handler) embeddings(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, http.StatusOK, newEmbeddingsResponse(body.Model, result, body.EncodingFormat == "base64"))
 }
 
+// models handles GET /v1/models: the model aliases in the catalog.
 func (h *Handler) models(w http.ResponseWriter, _ *http.Request) {
 	type model struct {
 		ID      string `json:"id"`
@@ -216,6 +222,7 @@ func (h *Handler) models(w http.ResponseWriter, _ *http.Request) {
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 }
 
+// setProviderHeaders tells the caller which provider and model answered.
 func setProviderHeaders(w http.ResponseWriter, route domain.Route) {
 	w.Header().Set(providerHeader, route.Provider.Name)
 	w.Header().Set(providerModelHeader, route.Model)

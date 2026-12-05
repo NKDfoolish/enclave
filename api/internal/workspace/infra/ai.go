@@ -44,6 +44,7 @@ func (r *Repository) SaveAISettings(ctx context.Context, workspaceID uuid.UUID, 
 	return newAISettings(saved.ExternalProviders, saved.UpdatedAt), nil
 }
 
+// newAISettings builds domain.AISettings from the stored provider names.
 func newAISettings(names []string, updatedAt time.Time) domain.AISettings {
 	providers := make([]domain.ExternalProvider, len(names))
 	for i, name := range names {

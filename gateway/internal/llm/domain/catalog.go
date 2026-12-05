@@ -132,6 +132,7 @@ type Policy struct {
 	allowedExternal []string
 }
 
+// NewPolicy returns a Policy that allows the listed external providers.
 func NewPolicy(allowedExternal []string) Policy {
 	return Policy{allowedExternal: slices.Clone(allowedExternal)}
 }

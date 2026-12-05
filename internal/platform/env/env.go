@@ -32,6 +32,8 @@ func (r *Reader) Required(key string) string {
 	return v
 }
 
+// Duration returns the duration in key, or fallback if it is unset; an invalid value is recorded as
+// an error.
 func (r *Reader) Duration(key string, fallback time.Duration) time.Duration {
 	v := os.Getenv(key)
 	if v == "" {
@@ -45,6 +47,7 @@ func (r *Reader) Duration(key string, fallback time.Duration) time.Duration {
 	return d
 }
 
+// Int returns the int in key, or fallback if it is unset; an invalid value is recorded as an error.
 func (r *Reader) Int(key string, fallback int) int {
 	v := os.Getenv(key)
 	if v == "" {
@@ -58,6 +61,8 @@ func (r *Reader) Int(key string, fallback int) int {
 	return n
 }
 
+// Int64 returns the int64 in key, or fallback if it is unset; an invalid value is recorded as an
+// error.
 func (r *Reader) Int64(key string, fallback int64) int64 {
 	v := os.Getenv(key)
 	if v == "" {
@@ -71,6 +76,8 @@ func (r *Reader) Int64(key string, fallback int64) int64 {
 	return n
 }
 
+// Bool returns the bool in key, or fallback if it is unset; an invalid value is recorded as an
+// error.
 func (r *Reader) Bool(key string, fallback bool) bool {
 	v := os.Getenv(key)
 	if v == "" {

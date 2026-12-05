@@ -21,10 +21,12 @@ type Repository struct {
 	queries *db.Queries
 }
 
+// NewRepository returns a Repository backed by pool.
 func NewRepository(pool *pgxpool.Pool) *Repository {
 	return &Repository{queries: db.New(pool)}
 }
 
+// CreateUser inserts user, or returns domain.ErrEmailTaken if the email is used.
 func (r *Repository) CreateUser(ctx context.Context, user domain.User) (domain.User, error) {
 	created, err := r.queries.CreateUser(ctx, db.CreateUserParams{
 		Email:        user.Email,
@@ -41,6 +43,7 @@ func (r *Repository) CreateUser(ctx context.Context, user domain.User) (domain.U
 	return user, nil
 }
 
+// UserByEmail returns the user with email, or domain.ErrNotFound.
 func (r *Repository) UserByEmail(ctx context.Context, email string) (domain.User, error) {
 	row, err := r.queries.UserByEmail(ctx, email)
 	if errors.Is(err, pgx.ErrNoRows) {

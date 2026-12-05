@@ -25,6 +25,7 @@ type Repository struct {
 	queries *db.Queries
 }
 
+// NewRepository returns a Repository backed by pool.
 func NewRepository(pool *pgxpool.Pool) *Repository {
 	return &Repository{pool: pool, queries: db.New(pool)}
 }
@@ -36,6 +37,7 @@ func (r *Repository) inTx(ctx context.Context, fn func(q *db.Queries) error) err
 	})
 }
 
+// CreateWorkspace inserts a workspace and its first admin in one transaction.
 func (r *Repository) CreateWorkspace(ctx context.Context, name string, adminID uuid.UUID) (domain.Workspace, error) {
 	var workspace domain.Workspace
 	err := r.inTx(ctx, func(q *db.Queries) error {
@@ -59,6 +61,7 @@ func (r *Repository) CreateWorkspace(ctx context.Context, name string, adminID u
 	return workspace, nil
 }
 
+// WorkspacesForUser lists the workspaces userID belongs to, with their role, by name.
 func (r *Repository) WorkspacesForUser(ctx context.Context, userID uuid.UUID) ([]domain.UserWorkspace, error) {
 	rows, err := r.queries.WorkspacesForUser(ctx, userID)
 	if err != nil {
@@ -74,6 +77,7 @@ func (r *Repository) WorkspacesForUser(ctx context.Context, userID uuid.UUID) ([
 	return workspaces, nil
 }
 
+// WorkspaceForUser returns one workspace userID belongs to, or domain.ErrNotFound.
 func (r *Repository) WorkspaceForUser(ctx context.Context, workspaceID, userID uuid.UUID) (domain.UserWorkspace, error) {
 	row, err := r.queries.WorkspaceForUser(ctx, db.WorkspaceForUserParams{WorkspaceID: workspaceID, UserID: userID})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -88,6 +92,7 @@ func (r *Repository) WorkspaceForUser(ctx context.Context, workspaceID, userID u
 	}, nil
 }
 
+// Members lists the members of a workspace with their role.
 func (r *Repository) Members(ctx context.Context, workspaceID uuid.UUID) ([]domain.Member, error) {
 	rows, err := r.queries.Members(ctx, workspaceID)
 	if err != nil {
@@ -106,6 +111,7 @@ func (r *Repository) Members(ctx context.Context, workspaceID uuid.UUID) ([]doma
 	return members, nil
 }
 
+// IsMemberEmail reports whether a user with email is already a member of the workspace.
 func (r *Repository) IsMemberEmail(ctx context.Context, workspaceID uuid.UUID, email string) (bool, error) {
 	exists, err := r.queries.IsMemberEmail(ctx, db.IsMemberEmailParams{WorkspaceID: workspaceID, Email: email})
 	if err != nil {
@@ -216,6 +222,7 @@ func (r *Repository) CreateInvitation(ctx context.Context, invitation domain.Inv
 	return invitation, nil
 }
 
+// toInvitation converts a database row into a domain.Invitation.
 func toInvitation(row db.Invitation) domain.Invitation {
 	invitation := domain.Invitation{
 		ID:          row.ID,
@@ -234,6 +241,7 @@ func toInvitation(row db.Invitation) domain.Invitation {
 	return invitation
 }
 
+// OpenInvitations lists invitations that are not accepted, revoked or expired at now.
 func (r *Repository) OpenInvitations(ctx context.Context, workspaceID uuid.UUID, now time.Time) ([]domain.Invitation, error) {
 	rows, err := r.queries.OpenInvitations(ctx, db.OpenInvitationsParams{WorkspaceID: workspaceID, Now: now})
 	if err != nil {
@@ -246,6 +254,8 @@ func (r *Repository) OpenInvitations(ctx context.Context, workspaceID uuid.UUID,
 	return invitations, nil
 }
 
+// InvitationByTokenHash returns the invitation whose token hashes to tokenHash, or
+// domain.ErrNotFound.
 func (r *Repository) InvitationByTokenHash(ctx context.Context, tokenHash []byte) (domain.Invitation, error) {
 	row, err := r.queries.InvitationByTokenHash(ctx, tokenHash)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -282,6 +292,7 @@ func (r *Repository) AcceptInvitation(ctx context.Context, invitationID, userID 
 	})
 }
 
+// RevokeInvitation marks an open invitation revoked, or returns domain.ErrNotFound.
 func (r *Repository) RevokeInvitation(ctx context.Context, workspaceID, invitationID uuid.UUID, now time.Time) error {
 	revoked, err := r.queries.RevokeInvitation(ctx, db.RevokeInvitationParams{
 		WorkspaceID: workspaceID, ID: invitationID, Now: now,

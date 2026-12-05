@@ -33,6 +33,7 @@ type Config struct {
 	RequestTimeout time.Duration
 }
 
+// Load reads the gateway config from the environment and reports every invalid setting at once.
 func Load() (Config, error) {
 	var r env.Reader
 

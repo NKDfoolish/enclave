@@ -12,8 +12,8 @@ import (
 	"enclave/api/internal/workspace/domain"
 )
 
-// AISettings returns the workspace's AI policy to admins and staff.
-func (s *Service) AISettings(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID) (domain.AISettings, error) {
+// GetAISettings returns the workspace's AI policy to admins and staff.
+func (s *Service) GetAISettings(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID) (domain.AISettings, error) {
 	membership, err := s.membership(ctx, caller, workspaceID)
 	if err != nil {
 		return domain.AISettings{}, err
@@ -66,6 +66,7 @@ func parseExternalProviders(rawProviders []string) ([]domain.ExternalProvider, e
 	return slices.Compact(providers), nil
 }
 
+// knownProviderNames lists the external providers an admin may choose, for error messages.
 func knownProviderNames() string {
 	var names []string
 	for _, provider := range domain.ExternalProviders() {

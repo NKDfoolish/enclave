@@ -72,6 +72,8 @@ func LoadCatalog(path string) (Catalog, error) {
 	return newCatalog(file)
 }
 
+// newCatalog validates the parsed catalog file and builds the Catalog, reporting every problem at
+// once.
 func newCatalog(file catalogFile) (Catalog, error) {
 	var errs []error
 	providers := map[string]domain.Provider{}
@@ -132,7 +134,8 @@ func newCatalog(file catalogFile) (Catalog, error) {
 	return Catalog{Providers: file.Providers, Models: models}, nil
 }
 
-// canEmbed: only the OpenAI-format adapter implements embeddings (Anthropic has none).
+// canEmbed reports whether the provider type supports embeddings: only the OpenAI-format adapter
+// implements embeddings (Anthropic has none).
 func canEmbed(providers []ProviderConfig, name string) bool {
 	return slices.ContainsFunc(providers, func(p ProviderConfig) bool { return p.Name == name && p.Kind == KindOpenAI })
 }

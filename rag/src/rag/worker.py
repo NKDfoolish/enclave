@@ -27,8 +27,11 @@ log = logging.getLogger("rag.worker")
 
 
 def handle(indexer: Indexer, queue: IngestQueue, message: Message) -> None:
-    """Processes one message. Never raises: every outcome ends in ack, dead letter, or a
-    pending message that will be delivered again."""
+    """Process one message from the ingestion queue.
+
+    Never raises: every outcome ends in ack, dead letter, or a pending message that will be
+    delivered again.
+    """
     try:
         result = indexer.sync(message.document_id)
     except Exception as exc:  # retryable: gateway, Qdrant, storage or Postgres trouble
@@ -50,6 +53,7 @@ def handle(indexer: Indexer, queue: IngestQueue, message: Message) -> None:
 
 
 def main() -> None:
+    """Run the ingestion worker until SIGINT or SIGTERM."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     config = settings.load()
 
@@ -80,6 +84,7 @@ def main() -> None:
     stopping = False
 
     def stop(signum, _frame):
+        """Ask the loop to stop after the current document."""
         nonlocal stopping
         log.info("received signal %d, stopping after the current document", signum)
         stopping = True

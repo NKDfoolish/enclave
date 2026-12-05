@@ -21,6 +21,8 @@ _PERMANENT_STATUSES = {400, 401, 403, 404, 413, 422}
 
 
 class Gateway:
+    """Calls the LLM Gateway for embeddings and chat through its OpenAI-compatible API."""
+
     def __init__(
         self,
         base_url: str,
@@ -63,8 +65,11 @@ class Gateway:
     def stream_chat(
         self, messages: list[dict], workspace_id: str, request_id: str = ""
     ) -> Iterator[str]:
-        """Yields the answer text as the gateway streams it. Closing the iterator early closes
-        the HTTP connection, and the gateway then stops the provider."""
+        """Yield the answer text as the gateway streams it.
+
+        Closing the iterator early closes the HTTP connection, and the gateway then stops the
+        provider.
+        """
         try:
             stream = self._client.chat.completions.create(
                 model=self._chat_model,
@@ -84,6 +89,7 @@ class Gateway:
 
 
 def _headers(workspace_id: str, request_id: str) -> dict[str, str]:
+    """Return the headers that tell the gateway which workspace and request a call is for."""
     headers = {WORKSPACE_HEADER: workspace_id}
     if request_id:
         headers[REQUEST_ID_HEADER] = request_id
@@ -93,6 +99,7 @@ def _headers(workspace_id: str, request_id: str) -> dict[str, str]:
 def _status_error(operation: str, exc: openai.APIStatusError) -> GatewayError:
     # The gateway's error body is {"error": {"code": ...}}; the client may hand over either the
     # whole body or just the inner object.
+    """Convert an HTTP error from the gateway into a GatewayError."""
     body = exc.body if isinstance(exc.body, dict) else {}
     inner = body.get("error")
     code = str(inner.get("code", "")) if isinstance(inner, dict) else str(body.get("code", ""))

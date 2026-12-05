@@ -9,11 +9,15 @@ from dataclasses import dataclass
 
 
 class ConfigError(Exception):
+    """Raised when the environment holds missing or invalid settings."""
+
     pass
 
 
 @dataclass(frozen=True)
 class Config:
+    """Settings for the RAG service and worker, read from the environment."""
+
     grpc_listen: str
     database_url: str
     redis_url: str
@@ -36,15 +40,18 @@ class Config:
 
 
 def load() -> Config:
+    """Read the config and raise ConfigError listing every invalid setting at once."""
     errors: list[str] = []
 
     def required(key: str) -> str:
+        """Return the variable key, recording an error if it is empty."""
         value = os.environ.get(key, "")
         if not value:
             errors.append(f"{key} is required")
         return value
 
     def number(key: str, default: str, parse):
+        """Return key parsed with parse, recording an error and using default if invalid."""
         raw = os.environ.get(key, default)
         try:
             return parse(raw)

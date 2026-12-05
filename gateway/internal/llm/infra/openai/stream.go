@@ -49,6 +49,7 @@ type chatStream struct {
 	finished bool // a finish_reason or [DONE] was seen
 }
 
+// newChatStream reads server-sent events from body.
 func newChatStream(provider string, body io.ReadCloser) *chatStream {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 0, 64<<10), maxEventLine)
@@ -82,6 +83,7 @@ func (s *chatStream) Next() (domain.Chunk, error) {
 	return domain.Chunk{}, io.EOF
 }
 
+// parse decodes one stream event into a domain.Chunk.
 func (s *chatStream) parse(data string) (domain.Chunk, error) {
 	var event chatChunk
 	if err := json.Unmarshal([]byte(data), &event); err != nil {
@@ -106,6 +108,7 @@ func (s *chatStream) parse(data string) (domain.Chunk, error) {
 	return chunk, nil
 }
 
+// Close closes the response body.
 func (s *chatStream) Close() error {
 	return s.body.Close()
 }

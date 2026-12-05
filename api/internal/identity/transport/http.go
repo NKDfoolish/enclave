@@ -34,6 +34,7 @@ func NewHandler(service *app.Service, logger *slog.Logger, secureCookies bool) *
 	return &Handler{service: service, logger: logger, secureCookies: secureCookies}
 }
 
+// RegisterRoutes adds the auth routes to mux.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/auth/register", h.register)
 	mux.HandleFunc("POST /v1/auth/login", h.login)
@@ -62,10 +63,12 @@ type userResponse struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+// newUserResponse converts a user into its JSON shape.
 func newUserResponse(u domain.User) userResponse {
 	return userResponse{ID: u.ID.String(), Email: u.Email, DisplayName: u.DisplayName, CreatedAt: u.CreatedAt}
 }
 
+// register handles POST /v1/auth/register and logs the new user in.
 func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Email       string `json:"email"`
@@ -89,6 +92,7 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, http.StatusCreated, newUserResponse(user))
 }
 
+// login handles POST /v1/auth/login and sets the token cookies.
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Email    string `json:"email"`
@@ -108,6 +112,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, http.StatusOK, newUserResponse(user))
 }
 
+// refresh handles POST /v1/auth/refresh: rotate the refresh token.
 func (h *Handler) refresh(w http.ResponseWriter, r *http.Request) {
 	tokens, err := h.service.Refresh(r.Context(), cookieValue(r, refreshCookieName))
 	if err != nil {
@@ -118,6 +123,7 @@ func (h *Handler) refresh(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// logout handles POST /v1/auth/logout: revoke the token family and clear the cookies.
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 	err := h.service.Logout(r.Context(), cookieValue(r, refreshCookieName), cookieValue(r, accessCookieName))
 	if err != nil {
@@ -128,6 +134,7 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// me handles GET /v1/auth/me: the logged-in user.
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 	principal, _ := authn.PrincipalFrom(r.Context())
 	httpserver.WriteJSON(w, http.StatusOK, map[string]string{
@@ -136,11 +143,13 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// setTokenCookies writes the access and refresh tokens as HttpOnly cookies.
 func (h *Handler) setTokenCookies(w http.ResponseWriter, tokens app.TokenPair) {
 	http.SetCookie(w, h.cookie(accessCookieName, "/", tokens.AccessToken, tokens.AccessExpiresAt))
 	http.SetCookie(w, h.cookie(refreshCookieName, refreshCookiePath, tokens.RefreshToken, tokens.RefreshExpiresAt))
 }
 
+// clearTokenCookies expires both token cookies.
 func (h *Handler) clearTokenCookies(w http.ResponseWriter) {
 	for _, c := range []*http.Cookie{
 		h.cookie(accessCookieName, "/", "", time.Time{}),
@@ -151,6 +160,7 @@ func (h *Handler) clearTokenCookies(w http.ResponseWriter) {
 	}
 }
 
+// cookie builds a token cookie with the security attributes every token cookie needs.
 func (h *Handler) cookie(name, path, value string, expires time.Time) *http.Cookie {
 	return &http.Cookie{
 		Name:     name,
@@ -163,6 +173,7 @@ func (h *Handler) cookie(name, path, value string, expires time.Time) *http.Cook
 	}
 }
 
+// cookieValue returns the value of the named cookie, or "" if it is missing.
 func cookieValue(r *http.Request, name string) string {
 	cookie, err := r.Cookie(name)
 	if err != nil {

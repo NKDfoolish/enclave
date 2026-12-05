@@ -51,6 +51,7 @@ type Service struct {
 	now  func() time.Time
 }
 
+// NewService builds the workspace service.
 func NewService(repo Repository) *Service {
 	return &Service{repo: repo, now: time.Now}
 }
@@ -69,6 +70,7 @@ func (s *Service) CreateWorkspace(ctx context.Context, caller authn.Principal, n
 	return domain.UserWorkspace{Workspace: workspace, Role: domain.RoleAdmin}, nil
 }
 
+// ListWorkspaces returns the workspaces the caller belongs to, each with their role.
 func (s *Service) ListWorkspaces(ctx context.Context, caller authn.Principal) ([]domain.UserWorkspace, error) {
 	workspaces, err := s.repo.WorkspacesForUser(ctx, caller.UserID)
 	if err != nil {
@@ -77,6 +79,7 @@ func (s *Service) ListWorkspaces(ctx context.Context, caller authn.Principal) ([
 	return workspaces, nil
 }
 
+// GetWorkspace returns one workspace the caller belongs to, or ErrNotFound.
 func (s *Service) GetWorkspace(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID) (domain.UserWorkspace, error) {
 	return s.membership(ctx, caller, workspaceID)
 }
@@ -92,6 +95,7 @@ func (s *Service) MemberRole(ctx context.Context, caller authn.Principal, worksp
 	return membership.Role, nil
 }
 
+// ListMembers returns the members of a workspace; clients are not allowed to see them.
 func (s *Service) ListMembers(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID) ([]domain.Member, error) {
 	membership, err := s.membership(ctx, caller, workspaceID)
 	if err != nil {
@@ -108,6 +112,7 @@ func (s *Service) ListMembers(ctx context.Context, caller authn.Principal, works
 	return members, nil
 }
 
+// ChangeRole gives a member a new role; only admins may, and the last admin cannot be demoted.
 func (s *Service) ChangeRole(ctx context.Context, caller authn.Principal, workspaceID, userID uuid.UUID, rawRole string) error {
 	if err := s.requireMemberManager(ctx, caller, workspaceID); err != nil {
 		return err
@@ -123,6 +128,7 @@ func (s *Service) ChangeRole(ctx context.Context, caller authn.Principal, worksp
 	return nil
 }
 
+// RemoveMember removes a member; only admins may, and the last admin cannot be removed.
 func (s *Service) RemoveMember(ctx context.Context, caller authn.Principal, workspaceID, userID uuid.UUID) error {
 	if err := s.requireMemberManager(ctx, caller, workspaceID); err != nil {
 		return err
@@ -139,6 +145,7 @@ type InviteResult struct {
 	Token string
 }
 
+// Invite creates an invitation and returns it with the one-time token to share.
 func (s *Service) Invite(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID, rawEmail, rawRole string) (InviteResult, error) {
 	if err := s.requireMemberManager(ctx, caller, workspaceID); err != nil {
 		return InviteResult{}, err
@@ -175,6 +182,7 @@ func (s *Service) Invite(ctx context.Context, caller authn.Principal, workspaceI
 	return InviteResult{Invitation: invitation, Token: token}, nil
 }
 
+// ListInvitations returns the open invitations of a workspace; admins only.
 func (s *Service) ListInvitations(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID) ([]domain.Invitation, error) {
 	if err := s.requireMemberManager(ctx, caller, workspaceID); err != nil {
 		return nil, err
@@ -186,6 +194,7 @@ func (s *Service) ListInvitations(ctx context.Context, caller authn.Principal, w
 	return invitations, nil
 }
 
+// RevokeInvitation closes an open invitation so its link stops working; admins only.
 func (s *Service) RevokeInvitation(ctx context.Context, caller authn.Principal, workspaceID, invitationID uuid.UUID) error {
 	if err := s.requireMemberManager(ctx, caller, workspaceID); err != nil {
 		return err
@@ -233,6 +242,8 @@ func (s *Service) membership(ctx context.Context, caller authn.Principal, worksp
 	return membership, nil
 }
 
+// requireMemberManager returns nil if the caller may manage members, else ErrForbidden or
+// ErrNotFound.
 func (s *Service) requireMemberManager(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID) error {
 	membership, err := s.membership(ctx, caller, workspaceID)
 	if err != nil {
@@ -244,6 +255,7 @@ func (s *Service) requireMemberManager(ctx context.Context, caller authn.Princip
 	return nil
 }
 
+// invalidInput wraps ErrInvalidInput with a message safe to show the client.
 func invalidInput(message string) error {
 	return fmt.Errorf("%w: %s", domain.ErrInvalidInput, message)
 }

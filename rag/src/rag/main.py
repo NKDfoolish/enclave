@@ -17,6 +17,7 @@ log = logging.getLogger("rag")
 
 
 def main() -> None:
+    """Run the gRPC server until SIGINT or SIGTERM."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     config = settings.load()
 
@@ -52,6 +53,7 @@ def main() -> None:
 
     # Stop gracefully on Ctrl+C or container stop, letting in-flight calls finish.
     def shutdown(signum, _frame):
+        """Stop the server, letting running calls finish for a few seconds."""
         log.info("received signal %d, shutting down", signum)
         server.stop(grace=5)
 

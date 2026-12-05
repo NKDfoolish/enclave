@@ -168,7 +168,7 @@ def test_unreadable_file_is_marked_failed_without_retry():
         raise ParseError("cannot read text/markdown")
 
     documents = FakeDocuments(document())
-    sut, index = indexer(documents, parse=broken_parser)
+    sut, _index = indexer(documents, parse=broken_parser)
 
     result = sut.sync(DOC)
 

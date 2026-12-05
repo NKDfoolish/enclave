@@ -24,6 +24,7 @@ const (
 	VisibilityClientCommon Visibility = "client_common" // also every client of the workspace
 )
 
+// ParseVisibility converts s to a Visibility and reports whether it is a known value.
 func ParseVisibility(s string) (Visibility, bool) {
 	switch v := Visibility(s); v {
 	case VisibilityInternal, VisibilityClientCommon:
@@ -110,7 +111,8 @@ func (d Document) IsVisibleTo(role workspacedomain.Role) bool {
 	return d.Visibility == VisibilityClientCommon && d.Status == StatusReady
 }
 
-// IsDownloadable: only files whose content has been checked can leave the store.
+// IsDownloadable reports whether the file may be downloaded: only checked content can leave the
+// store.
 func (d Document) IsDownloadable() bool {
 	return d.Status == StatusReady
 }

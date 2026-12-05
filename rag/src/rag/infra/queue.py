@@ -27,12 +27,16 @@ MAX_DEAD_LETTERS = 100_000
 
 @dataclass(frozen=True)
 class Message:
+    """One ingestion request read from the Redis stream."""
+
     id: str
     document_id: str
     deliveries: int
 
 
 class IngestQueue:
+    """The Redis stream of documents to index, read through one consumer group."""
+
     def __init__(
         self,
         client: redis.Redis,
@@ -48,8 +52,11 @@ class IngestQueue:
         self._claim_idle_ms = claim_idle_ms
 
     def ensure_group(self) -> None:
-        """Creates the group at the start of the stream, so messages added before any worker
-        ever ran are processed too."""
+        """Create the consumer group at the start of the stream if it does not exist.
+
+        Starting at the beginning means messages added before any worker ever ran are
+        processed too.
+        """
         try:
             self._redis.xgroup_create(self._stream, GROUP, id="0", mkstream=True)
         except redis.ResponseError as exc:
@@ -61,8 +68,10 @@ class IngestQueue:
         return self._redis.xadd(self._stream, {"document_id": document_id})
 
     def receive(self, block_ms: int = 5000) -> list[Message]:
-        """Messages for this worker: first any left pending too long by a dead or stuck worker,
-        otherwise new ones, waiting up to block_ms."""
+        """Return messages for this worker, waiting up to block_ms.
+
+        First come any left pending too long by a dead or stuck worker, otherwise new ones.
+        """
         _, claimed, _ = self._redis.xautoclaim(
             self._stream,
             GROUP,
@@ -87,6 +96,7 @@ class IngestQueue:
 
     def ack(self, message: Message) -> None:
         # The ingestion stream has one consumer group. Retire only the processed entry.
+        """Acknowledge and delete a processed message."""
         with self._redis.pipeline(transaction=True) as pipe:
             pipe.xack(self._stream, GROUP, message.id)
             pipe.xdel(self._stream, message.id)
@@ -110,6 +120,7 @@ class IngestQueue:
             pipe.execute()
 
     def _with_deliveries(self, message_id: bytes, fields: dict) -> Message:
+        """Build a Message with the number of times Redis has delivered it."""
         pending = self._redis.xpending_range(
             self._stream, GROUP, min=message_id, max=message_id, count=1
         )
@@ -118,4 +129,5 @@ class IngestQueue:
 
 
 def _text(value: bytes | str) -> str:
+    """Decode Redis bytes to str."""
     return value.decode() if isinstance(value, bytes) else value

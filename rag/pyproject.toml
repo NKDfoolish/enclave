@@ -49,4 +49,16 @@ target-version = "py313"
 extend-exclude = ["gen"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+# E/F pycodestyle+pyflakes, I imports, UP modern syntax, B bugbear, N pep8-naming,
+# D docstrings (Google style), SIM simplifications, RUF ruff's own checks.
+# Private functions are covered by scripts/pydoccheck.py, which ruff's D rules do not do.
+select = ["E", "F", "I", "UP", "B", "N", "D", "SIM", "RUF"]
+# D107: __init__ arguments are described in the class docstring (Google style).
+ignore = ["D107"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+# Test names say what they check; a docstring would repeat them.
+"tests/**" = ["D"]

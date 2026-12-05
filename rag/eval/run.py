@@ -40,11 +40,15 @@ QUESTIONS = Path(__file__).parent / "questions.json"
 REFUSALS = ("not contain enough", "không có đủ", "do not contain", "does not contain")
 
 
-class ApiError(Exception):
+class APIError(Exception):
+    """Raised when the Core API answers with an error status."""
+
     pass
 
 
 class User:
+    """A registered test user with their own logged-in HTTP client."""
+
     def __init__(self, name: str):
         self.email = f"eval-{name}-{uuid.uuid4().hex[:8]}@example.com"
         self.http = httpx.Client(base_url=API_URL, timeout=300)
@@ -56,14 +60,17 @@ class User:
         self.call("POST", "/v1/auth/login", {"email": self.email, "password": PASSWORD})
 
     def call(self, method: str, path: str, body: dict | None = None) -> dict:
+        """Send a request and return the JSON body; raise APIError on an error status."""
         response = self.http.request(method, path, json=body)
         if response.status_code >= 400:
-            raise ApiError(f"{method} {path}: {response.status_code} {response.text}")
+            raise APIError(f"{method} {path}: {response.status_code} {response.text}")
         return response.json() if response.content else {}
 
 
 @dataclass
 class Answer:
+    """A streamed answer with its timings."""
+
     sources: list[dict] = field(default_factory=list)
     text: str = ""
     citations: list[dict] = field(default_factory=list)
@@ -73,6 +80,7 @@ class Answer:
 
 
 def ask(user: User, workspace_id: str, question: str) -> Answer:
+    """Ask question in a new conversation and collect the streamed answer."""
     conversation = user.call("POST", f"/v1/workspaces/{workspace_id}/conversations")
     path = f"/v1/workspaces/{workspace_id}/conversations/{conversation['id']}/messages"
     answer = Answer()
@@ -103,6 +111,7 @@ def ask(user: User, workspace_id: str, question: str) -> Answer:
 
 
 def set_up(allow_nvidia: bool) -> tuple[str, dict[str, User]]:
+    """Create a workspace with admin, staff and client users and upload the corpus."""
     admin, staff, client = User("admin"), User("staff"), User("client")
     workspace_id = admin.call("POST", "/v1/workspaces", {"name": "Lumen Coffee (eval)"})["id"]
     for user, role in ((staff, "staff"), (client, "client")):
@@ -148,20 +157,23 @@ def set_up(allow_nvidia: bool) -> tuple[str, dict[str, User]]:
 
 
 def status_of(user: User, workspace_id: str, document_id: str) -> dict:
+    """Return the document as the API reports it."""
     return user.call("GET", f"/v1/workspaces/{workspace_id}/documents/{document_id}")
 
 
 def all_indexed(user: User, workspace_id: str) -> bool:
+    """Return True once every corpus document is indexed; raise if one failed."""
     documents = user.call("GET", f"/v1/workspaces/{workspace_id}/documents")["documents"]
     failed = [d["title"] for d in documents if d.get("index_status") == "failed"]
     if failed:
-        raise ApiError(f"indexing failed for {failed}")
+        raise APIError(f"indexing failed for {failed}")
     return len(documents) == len(CORPUS) and all(
         d.get("index_status") == "indexed" for d in documents
     )
 
 
 def wait_until(condition, timeout_s: float) -> None:
+    """Poll condition every second; raise TimeoutError after timeout_s."""
     deadline = time.monotonic() + timeout_s
     while not condition():
         if time.monotonic() > deadline:
@@ -170,6 +182,7 @@ def wait_until(condition, timeout_s: float) -> None:
 
 
 def score(question: dict, answer: Answer) -> dict:
+    """Score one answer against what the question expects."""
     source_titles = [s["title"] for s in answer.sources]
     cited_titles = [c["title"] for c in answer.citations]
     text = answer.text.casefold()
@@ -188,12 +201,14 @@ def score(question: dict, answer: Answer) -> dict:
 
 
 def rate(results: list[dict], kind: str, key: str) -> str:
+    """Return "passed/total (percent)" for key among results of one kind."""
     rows = [r for r in results if r["kind"] == kind]
     passed = sum(1 for r in rows if r.get(key))
     return f"{passed}/{len(rows)} ({100 * passed / len(rows):.0f}%)" if rows else "-"
 
 
 def percentile(values: list[float], p: float) -> float:
+    """Return the p-th percentile of values."""
     if not values:
         return 0.0
     if len(values) == 1:
@@ -202,8 +217,11 @@ def percentile(values: list[float], p: float) -> float:
 
 
 async def ragas_scores(questions: list[dict], answers: list[Answer], workspace_id: str) -> dict:
-    """Answer relevancy and faithfulness for answered questions. Contexts are the full text of
-    the documents the answer drew on (the sample documents are short)."""
+    """Score answer relevancy and faithfulness for answered questions with Ragas.
+
+    Contexts are the full text of the documents the answer drew on (the sample documents are
+    short).
+    """
     from openai import AsyncOpenAI
     from ragas.embeddings import embedding_factory
     from ragas.llms import llm_factory
@@ -241,6 +259,7 @@ async def ragas_scores(questions: list[dict], answers: list[Answer], workspace_i
 
 
 def main() -> None:
+    """Run the evaluation and print the report."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument(
         "--ragas", action="store_true", help="also score with Ragas (uses chat-judge)"

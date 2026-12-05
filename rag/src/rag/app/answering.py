@@ -35,31 +35,45 @@ MAX_HISTORY_TURNS = 10
 
 
 class Embedder(Protocol):
+    """Turns texts into embedding vectors."""
+
     def embed(
         self, texts: list[str], input_type: str, workspace_id: str, request_id: str = ""
-    ) -> list[list[float]]: ...
+    ) -> list[list[float]]:
+        """Return one vector per text, embedded for input_type ("query" or "passage")."""
 
 
 class ChatModel(Protocol):
+    """Streams a chat model's answer."""
+
     def stream_chat(
         self, messages: list[dict], workspace_id: str, request_id: str = ""
-    ) -> Iterator[str]: ...
+    ) -> Iterator[str]:
+        """Yield the answer to messages piece by piece as it is generated."""
 
 
 class PassageSearch(Protocol):
+    """Finds the passages closest to a query vector."""
+
     def search(
         self, vector: list[float], workspace_id: str, visibilities: list[str], limit: int
-    ) -> list[Passage]: ...
+    ) -> list[Passage]:
+        """Return up to limit passages of the workspace with one of the visibilities."""
 
 
 class AccessCheck(Protocol):
+    """Rechecks in Postgres which documents the caller may still read."""
+
     def visible_titles(
         self, workspace_id: str, document_ids: list[str], visibilities: list[str]
-    ) -> dict[str, str]: ...
+    ) -> dict[str, str]:
+        """Return {document_id: title} for the documents that are still readable."""
 
 
 @dataclass(frozen=True)
 class Question:
+    """A question from one user in one workspace, with the conversation so far."""
+
     workspace_id: str
     visibilities: list[str]
     text: str
@@ -69,27 +83,37 @@ class Question:
 
 @dataclass(frozen=True)
 class SourcesFound:
+    """The numbered passages the answer may cite; always the first event."""
+
     sources: list[Source]
 
 
 @dataclass(frozen=True)
 class AnswerText:
+    """The next piece of answer text."""
+
     text: str
 
 
 @dataclass(frozen=True)
 class AnswerDone:
+    """The end of the answer, with the source numbers it actually cited."""
+
     cited: list[int]
 
 
 AnswerEvent = SourcesFound | AnswerText | AnswerDone
 
 
-class InvalidQuestion(ValueError):
+class InvalidQuestionError(ValueError):
+    """Raised when a question is empty, too long or malformed."""
+
     pass
 
 
 class Answerer:
+    """Answers questions from the documents the caller may read (retrieve, then generate)."""
+
     def __init__(
         self,
         embedder: Embedder,
@@ -107,8 +131,10 @@ class Answerer:
         self._min_score = min_score
 
     def answer(self, question: Question) -> Iterator[AnswerEvent]:
-        """Yields SourcesFound, then AnswerText pieces, then AnswerDone. Stopping the iteration
-        early (the caller hung up) closes the model stream."""
+        """Yield SourcesFound, then AnswerText pieces, then AnswerDone.
+
+        Stopping the iteration early (the caller hung up) closes the model stream.
+        """
         _validate(question)
         sources = self.retrieve(question)
         yield SourcesFound(sources)
@@ -153,9 +179,12 @@ class Answerer:
 
 
 def _validate(question: Question) -> None:
+    """Raise InvalidQuestionError unless the question can be answered."""
     if not question.text.strip() or len(question.text) > MAX_QUESTION_CHARS:
-        raise InvalidQuestion(f"question must be 1-{MAX_QUESTION_CHARS} characters")
+        raise InvalidQuestionError(f"question must be 1-{MAX_QUESTION_CHARS} characters")
     if not question.visibilities or not set(question.visibilities) <= VISIBILITIES:
-        raise InvalidQuestion("visibilities must be a non-empty subset of internal, client_common")
+        raise InvalidQuestionError(
+            "visibilities must be a non-empty subset of internal, client_common"
+        )
     if any(turn.role not in ("user", "assistant") for turn in question.history):
-        raise InvalidQuestion("history roles must be user or assistant")
+        raise InvalidQuestionError("history roles must be user or assistant")

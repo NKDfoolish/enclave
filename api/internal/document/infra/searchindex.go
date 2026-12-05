@@ -17,10 +17,12 @@ type SearchIndex struct {
 	client *goredis.Client
 }
 
+// NewSearchIndex returns a SearchIndex that publishes to Redis through client.
 func NewSearchIndex(client *goredis.Client) *SearchIndex {
 	return &SearchIndex{client: client}
 }
 
+// RequestSync asks the RAG worker to index, re-index or remove a document.
 func (s *SearchIndex) RequestSync(ctx context.Context, documentID uuid.UUID) error {
 	err := s.client.XAdd(ctx, &goredis.XAddArgs{
 		Stream: IngestStream,

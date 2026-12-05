@@ -25,10 +25,12 @@ type Repository struct {
 	queries *db.Queries
 }
 
+// NewRepository returns a Repository backed by pool.
 func NewRepository(pool *pgxpool.Pool) *Repository {
 	return &Repository{pool: pool, queries: db.New(pool)}
 }
 
+// toConversation converts a database row into a domain.Conversation.
 func toConversation(row db.Conversation) domain.Conversation {
 	return domain.Conversation{
 		ID:          row.ID,
@@ -40,6 +42,7 @@ func toConversation(row db.Conversation) domain.Conversation {
 	}
 }
 
+// CreateConversation inserts an empty conversation owned by userID.
 func (r *Repository) CreateConversation(ctx context.Context, workspaceID, userID uuid.UUID) (domain.Conversation, error) {
 	row, err := r.queries.CreateConversation(ctx, db.CreateConversationParams{WorkspaceID: workspaceID, UserID: userID})
 	if err != nil {
@@ -48,6 +51,7 @@ func (r *Repository) CreateConversation(ctx context.Context, workspaceID, userID
 	return toConversation(row), nil
 }
 
+// Conversations lists userID's conversations in a workspace, most recently active first.
 func (r *Repository) Conversations(ctx context.Context, workspaceID, userID uuid.UUID) ([]domain.Conversation, error) {
 	rows, err := r.queries.Conversations(ctx, db.ConversationsParams{WorkspaceID: workspaceID, UserID: userID})
 	if err != nil {
@@ -60,6 +64,7 @@ func (r *Repository) Conversations(ctx context.Context, workspaceID, userID uuid
 	return conversations, nil
 }
 
+// Conversation returns one conversation owned by userID, or domain.ErrNotFound.
 func (r *Repository) Conversation(ctx context.Context, workspaceID, userID, conversationID uuid.UUID) (domain.Conversation, error) {
 	row, err := r.queries.Conversation(ctx, db.ConversationParams{
 		WorkspaceID: workspaceID, UserID: userID, ID: conversationID,
@@ -73,6 +78,7 @@ func (r *Repository) Conversation(ctx context.Context, workspaceID, userID, conv
 	return toConversation(row), nil
 }
 
+// DeleteConversation deletes a conversation owned by userID, or returns domain.ErrNotFound.
 func (r *Repository) DeleteConversation(ctx context.Context, workspaceID, userID, conversationID uuid.UUID) error {
 	deleted, err := r.queries.DeleteConversation(ctx, db.DeleteConversationParams{
 		WorkspaceID: workspaceID, UserID: userID, ID: conversationID,
@@ -96,6 +102,7 @@ type citationJSON struct {
 	Snippet    string    `json:"snippet,omitempty"`
 }
 
+// Messages returns the messages of a conversation in the order they were written.
 func (r *Repository) Messages(ctx context.Context, conversationID uuid.UUID) ([]domain.Message, error) {
 	rows, err := r.queries.Messages(ctx, conversationID)
 	if err != nil {
@@ -125,6 +132,8 @@ func (r *Repository) Messages(ctx context.Context, conversationID uuid.UUID) ([]
 	return messages, nil
 }
 
+// AddMessage stores message and updates the conversation's title and activity time in one
+// transaction.
 func (r *Repository) AddMessage(ctx context.Context, conversationID uuid.UUID, message domain.Message, title string) (domain.Message, error) {
 	citations := make([]citationJSON, 0, len(message.Citations))
 	for _, c := range message.Citations {

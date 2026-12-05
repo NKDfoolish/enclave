@@ -35,6 +35,7 @@ type deleteObjectPayload struct {
 	StorageKey string `json:"storage_key"`
 }
 
+// deleteObjectJob builds the outbox job that deletes an object from storage.
 func deleteObjectJob(storageKey string) (outbox.Job, error) {
 	return outbox.NewJob(JobDeleteObject, deleteObjectPayload{StorageKey: storageKey})
 }
@@ -74,7 +75,7 @@ func (s *Service) ValidateUpload(ctx context.Context, payload json.RawMessage) e
 		return fmt.Errorf("decode payload: %w", err)
 	}
 
-	doc, err := s.repo.GetByID(ctx, p.DocumentID)
+	doc, err := s.repo.DocumentByID(ctx, p.DocumentID)
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil // deleted while waiting; nothing left to check
 	}

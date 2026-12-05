@@ -42,6 +42,7 @@ type Client struct {
 	sendInputType bool
 }
 
+// New returns a client for an OpenAI-compatible API built from opts.
 func New(opts Options) *Client {
 	return &Client{
 		provider:      opts.Provider,
@@ -119,6 +120,7 @@ type embeddingResponse struct {
 	} `json:"usage"`
 }
 
+// Embed calls POST /embeddings and returns one vector per input text.
 func (c *Client) Embed(ctx context.Context, model string, req domain.EmbeddingRequest) (domain.Embeddings, error) {
 	body := embeddingRequest{Model: model, Input: req.Inputs, EncodingFormat: "float"}
 	if c.sendInputType {

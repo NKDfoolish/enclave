@@ -54,10 +54,13 @@ type RateLimiter struct {
 	perMinute int
 }
 
+// NewRateLimiter returns a token bucket limiter allowing perMinute requests with bursts up to
+// burst.
 func NewRateLimiter(client *goredis.Client, perMinute, burst int) *RateLimiter {
 	return &RateLimiter{client: client, burst: burst, perMinute: perMinute}
 }
 
+// Allow takes one token from the workspace's bucket and, when it is empty, says how long to wait.
 func (l *RateLimiter) Allow(ctx context.Context, workspaceID uuid.UUID) (bool, time.Duration, error) {
 	key := "gateway:ratelimit:" + workspaceID.String()
 	perSecond := float64(l.perMinute) / 60

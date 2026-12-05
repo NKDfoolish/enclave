@@ -1,3 +1,5 @@
+import itertools
+
 from rag.domain.chunks import Chunk, Section, chunk_sections, embedding_text
 
 
@@ -27,7 +29,7 @@ def test_long_text_is_split_within_the_limit_with_overlap():
     assert all(len(chunk.text) <= 500 for chunk in chunks)
     # Each paragraph is about 210 characters, so the 250-character overlap repeats exactly one:
     # every chunk after the first starts with the paragraph the previous chunk ended with.
-    for previous, current in zip(chunks, chunks[1:], strict=False):
+    for previous, current in itertools.pairwise(chunks):
         first_paragraph = "Paragraph " + current.text.split(" ")[1]
         assert first_paragraph in previous.text
     assert [chunk.index for chunk in chunks] == list(range(len(chunks)))

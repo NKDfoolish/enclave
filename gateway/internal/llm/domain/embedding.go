@@ -25,6 +25,7 @@ type EmbeddingRequest struct {
 	InputType InputType // empty when the caller did not say
 }
 
+// Validate checks that the request has input and no empty text.
 func (r EmbeddingRequest) Validate() error {
 	if r.Model == "" {
 		return invalid("model is required")

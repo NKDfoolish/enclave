@@ -50,6 +50,7 @@ func RequestIDFrom(ctx context.Context) string {
 	return id
 }
 
+// newRequestID returns a random 128-bit ID in hex.
 func newRequestID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b) // crypto/rand never returns an error on supported platforms.
@@ -80,6 +81,7 @@ type statusRecorder struct {
 	bytes  int
 }
 
+// WriteHeader records the status code before passing it on.
 func (s *statusRecorder) WriteHeader(code int) {
 	if s.status == 0 {
 		s.status = code
@@ -87,6 +89,7 @@ func (s *statusRecorder) WriteHeader(code int) {
 	s.ResponseWriter.WriteHeader(code)
 }
 
+// Write records the bytes written, and status 200 if no header was written yet.
 func (s *statusRecorder) Write(b []byte) (int, error) {
 	if s.status == 0 {
 		s.status = http.StatusOK // net/http sends 200 implicitly on the first Write.
@@ -126,6 +129,7 @@ func AccessLog(logger *slog.Logger) Middleware {
 	}
 }
 
+// levelFor picks the log level for a response status.
 func levelFor(status int) slog.Level {
 	switch {
 	case status >= 500:

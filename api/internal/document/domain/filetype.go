@@ -50,7 +50,7 @@ func ValidateContent(contentType ContentType, data []byte) error {
 	}
 }
 
-// A PDF starts with "%PDF-" within its first 1024 bytes (ISO 32000).
+// validatePDF checks that a PDF starts with "%PDF-" within its first 1024 bytes (ISO 32000).
 func validatePDF(data []byte) error {
 	header := data[:min(len(data), 1024)]
 	if !bytes.Contains(header, []byte("%PDF-")) {
@@ -59,7 +59,8 @@ func validatePDF(data []byte) error {
 	return nil
 }
 
-// Markdown is plain text: valid UTF-8 and no NUL bytes, which only binary files contain.
+// validateMarkdown checks that Markdown is plain text: valid UTF-8 and no NUL bytes, which only
+// binary files contain.
 func validateMarkdown(data []byte) error {
 	if !utf8.Valid(data) {
 		return errors.New("not text: invalid UTF-8")
@@ -70,8 +71,8 @@ func validateMarkdown(data []byte) error {
 	return nil
 }
 
-// A DOCX is a ZIP archive containing word/document.xml. Only the archive's directory is read;
-// nothing is decompressed, so a "zip bomb" cannot exhaust memory here.
+// validateDOCX checks that a DOCX is a ZIP archive containing word/document.xml. Only the archive's
+// directory is read; nothing is decompressed, so a "zip bomb" cannot exhaust memory here.
 func validateDOCX(data []byte) error {
 	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {

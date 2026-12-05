@@ -38,6 +38,7 @@ func Require(t *testing.T, keys ...string) []string {
 	return values
 }
 
+// Postgres connects to TEST_DATABASE_URL and closes the pool when the test ends.
 func Postgres(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	url := Require(t, "TEST_DATABASE_URL")[0]
@@ -49,6 +50,7 @@ func Postgres(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+// Redis connects to TEST_REDIS_URL and closes the client when the test ends.
 func Redis(t *testing.T) *goredis.Client {
 	t.Helper()
 	url := Require(t, "TEST_REDIS_URL")[0]

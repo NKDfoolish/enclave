@@ -65,6 +65,7 @@ type Service struct {
 	now         func() time.Time
 }
 
+// NewService builds the identity service.
 func NewService(users Repository, revocations RevocationStore, tokens TokenConfig) *Service {
 	return &Service{
 		users:       users,
@@ -82,6 +83,7 @@ type RegisterInput struct {
 	Password    string
 }
 
+// Register creates a user with a hashed password, or returns ErrEmailTaken.
 func (s *Service) Register(ctx context.Context, in RegisterInput) (domain.User, error) {
 	address, ok := email.Normalize(in.Email)
 	if !ok {
@@ -236,6 +238,7 @@ func remainingLifetime(claims tokenClaims, now time.Time) time.Duration {
 	return remaining
 }
 
+// invalidInput wraps ErrInvalidInput with a message safe to show the client.
 func invalidInput(message string) error {
 	return fmt.Errorf("%w: %s", domain.ErrInvalidInput, message)
 }

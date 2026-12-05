@@ -4,7 +4,7 @@ import grpc
 import pytest
 from enclave.rag.v1 import rag_pb2, rag_pb2_grpc
 
-from rag.app.answering import AnswerDone, AnswerText, InvalidQuestion, SourcesFound
+from rag.app.answering import AnswerDone, AnswerText, InvalidQuestionError, SourcesFound
 from rag.domain.answer import Source
 from rag.domain.documents import GatewayError
 from rag.transport.grpc_server import build_server
@@ -94,7 +94,10 @@ def test_answer_streams_events_in_order(serve):
 @pytest.mark.parametrize(
     ("error", "code"),
     [
-        (InvalidQuestion("question must be 1-4000 characters"), grpc.StatusCode.INVALID_ARGUMENT),
+        (
+            InvalidQuestionError("question must be 1-4000 characters"),
+            grpc.StatusCode.INVALID_ARGUMENT,
+        ),
         (GatewayError("chat: gateway answered 503", retryable=True), grpc.StatusCode.UNAVAILABLE),
         (
             GatewayError("chat: 403 provider_not_allowed", retryable=False),

@@ -99,6 +99,7 @@ type Service struct {
 	repo        Repository
 }
 
+// NewService builds the chat service from its ports.
 func NewService(memberships Memberships, documents Documents, answerer Answerer, repo Repository) *Service {
 	return &Service{memberships: memberships, documents: documents, answerer: answerer, repo: repo}
 }
@@ -116,6 +117,7 @@ func (s *Service) StartConversation(ctx context.Context, caller authn.Principal,
 	return conversation, nil
 }
 
+// ListConversations returns the caller's own conversations in a workspace they belong to.
 func (s *Service) ListConversations(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID) ([]domain.Conversation, error) {
 	if _, err := s.requireMember(ctx, caller, workspaceID); err != nil {
 		return nil, err
@@ -145,6 +147,7 @@ func (s *Service) GetConversation(ctx context.Context, caller authn.Principal, w
 	return conversation, messages, nil
 }
 
+// DeleteConversation deletes one of the caller's conversations with all its messages.
 func (s *Service) DeleteConversation(ctx context.Context, caller authn.Principal, workspaceID, conversationID uuid.UUID) error {
 	if _, err := s.requireMember(ctx, caller, workspaceID); err != nil {
 		return err

@@ -21,6 +21,7 @@ type usageJSON struct {
 	TotalTokens      int `json:"total_tokens"`
 }
 
+// newUsageJSON converts usage into its OpenAI JSON shape, or nil.
 func newUsageJSON(usage *domain.Usage) *usageJSON {
 	if usage == nil {
 		return nil
@@ -40,6 +41,7 @@ type completion struct {
 	model   string
 }
 
+// newCompletion starts a completion with a fresh ID and timestamp.
 func newCompletion(requestID, model string) completion {
 	return completion{id: "chatcmpl-" + requestID, created: time.Now().Unix(), model: model}
 }
@@ -64,6 +66,7 @@ type completionResponse struct {
 	Usage   *usageJSON         `json:"usage,omitempty"`
 }
 
+// message builds a non-streamed chat completion response.
 func (c completion) message(text []byte, finish domain.FinishReason, usage *domain.Usage) completionResponse {
 	if finish == "" {
 		finish = domain.FinishStop
@@ -98,6 +101,7 @@ type chunkResponse struct {
 	Usage   *usageJSON    `json:"usage,omitempty"`
 }
 
+// chunk builds one streamed chat completion chunk.
 func (c completion) chunk(choices []chunkChoice, usage *domain.Usage) chunkResponse {
 	return chunkResponse{ID: c.id, Object: "chat.completion.chunk", Created: c.created, Model: c.model, Choices: choices, Usage: newUsageJSON(usage)}
 }
@@ -116,6 +120,7 @@ type sseOutput struct {
 	usage        *domain.Usage
 }
 
+// Begin writes the event-stream headers and the chosen route.
 func (o *sseOutput) Begin(route domain.Route) error {
 	header := o.w.Header()
 	header.Set("Content-Type", "text/event-stream")
@@ -170,6 +175,7 @@ func (o *sseOutput) fail(err error) {
 	_ = o.send(map[string]any{"error": map[string]string{"code": "provider_error", "message": providerMessage(err)}})
 }
 
+// send encodes v as JSON and writes it as one event.
 func (o *sseOutput) send(v any) error {
 	encoded, err := json.Marshal(v)
 	if err != nil {
@@ -178,6 +184,7 @@ func (o *sseOutput) send(v any) error {
 	return o.event(string(encoded))
 }
 
+// event writes one "data:" line and flushes it.
 func (o *sseOutput) event(data string) error {
 	if _, err := fmt.Fprintf(o.w, "data: %s\n\n", data); err != nil {
 		return err
@@ -188,6 +195,7 @@ func (o *sseOutput) event(data string) error {
 // stringOrSlice accepts "input": "text" as well as "input": ["a", "b"].
 type stringOrSlice []string
 
+// UnmarshalJSON accepts either a JSON string or an array of strings.
 func (s *stringOrSlice) UnmarshalJSON(data []byte) error {
 	var single string
 	if err := json.Unmarshal(data, &single); err == nil {
@@ -216,6 +224,7 @@ type embeddingsResponse struct {
 	Usage  usageJSON       `json:"usage"`
 }
 
+// newEmbeddingsResponse builds the OpenAI embeddings response, as floats or base64.
 func newEmbeddingsResponse(model string, result domain.Embeddings, asBase64 bool) embeddingsResponse {
 	data := make([]embeddingJSON, len(result.Vectors))
 	for i, vector := range result.Vectors {
@@ -232,6 +241,7 @@ func newEmbeddingsResponse(model string, result domain.Embeddings, asBase64 bool
 	}
 }
 
+// encodeFloat32s encodes vector as little-endian float32s in base64, as OpenAI does.
 func encodeFloat32s(vector []float32) string {
 	raw := make([]byte, 4*len(vector))
 	for i, value := range vector {

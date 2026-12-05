@@ -14,6 +14,7 @@ import (
 // chunks is how many text chunks each answer has, like a short reply of ~20 tokens.
 const chunks = 20
 
+// main serves a fake OpenAI-compatible provider for load tests.
 func main() {
 	addr := ":8099"
 	if v := os.Getenv("FAKE_PROVIDER_ADDR"); v != "" {
@@ -26,6 +27,7 @@ func main() {
 	log.Fatal(server.ListenAndServe())
 }
 
+// streamAnswer streams a fixed answer as chat completion chunks.
 func streamAnswer(w http.ResponseWriter, _ *http.Request) {
 	flusher := w.(http.Flusher)
 	w.Header().Set("Content-Type", "text/event-stream")
