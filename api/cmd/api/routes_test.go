@@ -25,6 +25,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	agentapp "enclave/api/internal/agent/app"
+	agentinfra "enclave/api/internal/agent/infra"
 	chatapp "enclave/api/internal/chat/app"
 	chatinfra "enclave/api/internal/chat/infra"
 	"enclave/api/internal/config"
@@ -55,6 +57,7 @@ type testEnv struct {
 	searchIndex *recordingIndex
 	answerer    *fakeAnswerer
 	library     *fakeLibrary
+	runner      *fakeRunner
 }
 
 // recordingIndex stands in for the RAG service's ingestion queue and records which
@@ -104,6 +107,8 @@ func newTestEnv(t *testing.T) *testEnv {
 	documents := documentapp.NewService(workspaces, documentinfra.NewRepository(pool), store, searchIndex, testMaxDocumentBytes)
 	answerer := &fakeAnswerer{}
 	library := &fakeLibrary{}
+	runner := &fakeRunner{runs: map[uuid.UUID]agentapp.Run{}}
+	mcpAccess := mcpaccessapp.NewService(workspaces, workspaces, documents, library, mcpaccessinfra.NewRepository(pool))
 	svc := services{
 		identity: identityapp.NewService(
 			identityinfra.NewRepository(pool),
@@ -113,7 +118,8 @@ func newTestEnv(t *testing.T) *testEnv {
 		workspace: workspaces,
 		document:  documents,
 		chat:      chatapp.NewService(workspaces, documents, answerer, chatinfra.NewRepository(pool)),
-		mcpaccess: mcpaccessapp.NewService(workspaces, workspaces, documents, library, mcpaccessinfra.NewRepository(pool)),
+		mcpaccess: mcpAccess,
+		agent:     newAgent(mcpAccess, workspaces, documents, runner, agentinfra.NewRepository(pool)),
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	server := httptest.NewServer(routes(cfg, logger, svc))
@@ -126,7 +132,7 @@ func newTestEnv(t *testing.T) *testEnv {
 
 	return &testEnv{
 		server: server, pool: pool, store: store, documents: documents, worker: worker,
-		searchIndex: searchIndex, answerer: answerer, library: library,
+		searchIndex: searchIndex, answerer: answerer, library: library, runner: runner,
 	}
 }
 

@@ -4,6 +4,7 @@
 package objectstore
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -152,6 +153,23 @@ func (s *Store) Open(ctx context.Context, key string) (io.ReadCloser, error) {
 		return nil, fmt.Errorf("get object: %w", err)
 	}
 	return out.Body, nil
+}
+
+// Put stores content under key, replacing any object already there. Writing the same content
+// again is harmless, so a retried server-side write is safe. Browsers never use it: their files
+// go through presigned uploads.
+func (s *Store) Put(ctx context.Context, key, contentType string, content []byte) error {
+	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:        aws.String(s.bucket),
+		Key:           aws.String(key),
+		Body:          bytes.NewReader(content),
+		ContentLength: aws.Int64(int64(len(content))),
+		ContentType:   aws.String(contentType),
+	})
+	if err != nil {
+		return fmt.Errorf("put object: %w", err)
+	}
+	return nil
 }
 
 // Delete removes the object. Deleting a missing object succeeds, so retries are safe.

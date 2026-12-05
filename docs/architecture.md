@@ -38,6 +38,7 @@ questions answered from those documents, with citations, under the member's curr
 | **Staff** | Upload, rename, share and delete documents; ask questions over every document. |
 | **Client** (the business's customer) | Read documents shared with clients; ask questions answered only from those. |
 | **Any member, through an MCP client** (Part 6) | Search and read the documents they may read from Claude Desktop, an IDE or the Part 7 agent, with a personal token, if an admin allows MCP clients. |
+| **Any member, through the agent** (Part 7) | Give the agent a goal ("find the relevant policies, summarize the differences, prepare a response"); it reads with the member's access, drafts, and saves the draft only after the member approves its exact text. |
 
 ### Quality goals, in priority order
 
@@ -114,7 +115,7 @@ flowchart TB
         subgraph public ["Public"]
             api["<b>Core API</b><br/>Go, net/http · :8080<br/>auth, workspaces, documents,<br/>chat, web UI, outbox worker"]
             s3[("<b>Object storage</b><br/>RustFS / S3 · :9000<br/>original files")]
-            mcp["<b>MCP server</b><br/>Go, MCP SDK · :8070<br/>search_documents,<br/>get_document"]
+            mcp["<b>MCP server</b><br/>Go, MCP SDK · :8070<br/>search_documents,<br/>get_document, save_draft"]
         end
         subgraph internal ["Internal network"]
             rag["<b>RAG server</b><br/>Python, gRPC · :50051<br/>retrieve + answer"]
@@ -123,6 +124,7 @@ flowchart TB
             pg[("<b>Postgres 17</b> · :5432<br/>source of truth")]
             redis[("<b>Redis 7</b> · :6380<br/>revocations, rate limits,<br/>ingestion stream")]
             qdrant[("<b>Qdrant</b> · :6333<br/>chunk vectors")]
+            agent["<b>Agent service</b><br/>Python, LangGraph · :8060<br/>runs, checkpoints,<br/>approval pauses"]
         end
     end
     ollama["Ollama · :11434<br/>(development)"]
@@ -133,6 +135,10 @@ flowchart TB
     user -->|"presigned PUT / GET"| s3
     mcpc -->|"MCP streamable HTTP,<br/>Bearer member token"| mcp
     mcp -->|"/v1/mcp/*, same token"| api
+    api -->|"start, resume, cancel,<br/>run state (service token)"| agent
+    agent -->|"MCP, task-scoped token"| mcp
+    agent -->|"chat (agent token)"| gw
+    agent -->|"checkpoints"| pg
     api -->|"SQL"| pg
     api -->|"revocation checks,<br/>XADD rag:ingest"| redis
     api -->|"HEAD, GET, DELETE, presign"| s3
@@ -156,15 +162,16 @@ flowchart TB
     classDef store fill:#0f766e,stroke:#134e4a,color:#ffffff
     classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
     class user,mcpc person
-    class api,rag,ingest,gw,mcp svc
+    class api,rag,ingest,gw,mcp,agent svc
     class pg,redis,qdrant,s3 store
     class ollama,vllm,ext ext
 ```
 
 | Container | Technology | Responsibility | Owns (writes) | Code |
 |---|---|---|---|---|
-| **Core API** | Go 1.25, `net/http`, pgx + sqlc | The only public API. Login, workspaces and roles, document library, AI settings, conversations, MCP access tokens; serves the web UI; runs the outbox worker and the upload sweep as goroutines. | `users`, `workspaces`, `memberships`, `invitations`, `documents`, `outbox_jobs`, `workspace_ai_settings`, `conversations`, `conversation_messages`, `mcp_tokens`; Redis `auth:*` | `api/` |
-| **MCP server** (Part 6) | Go, official MCP SDK | Lets MCP clients search and read a workspace's documents: two read-only tools over streamable HTTP, stateless. Holds no data and no credentials: it forwards each client's own token to the Core API, which decides. | — | `mcp/` |
+| **Core API** | Go 1.25, `net/http`, pgx + sqlc | The only public API. Login, workspaces and roles, document library, AI settings, conversations, MCP access tokens, agent tasks and approvals; serves the web UI; runs the outbox worker and the upload sweep as goroutines. | `users`, `workspaces`, `memberships`, `invitations`, `documents`, `outbox_jobs`, `workspace_ai_settings`, `conversations`, `conversation_messages`, `mcp_tokens`, `agent_tasks`, `agent_approvals`; Redis `auth:*` | `api/` |
+| **MCP server** (Part 6) | Go, official MCP SDK | Lets MCP clients search and read a workspace's documents: two read-only tools over streamable HTTP, stateless. Holds no data and no credentials: it forwards each client's own token to the Core API, which decides. Agent tokens also see `save_draft`. | — | `mcp/` |
+| **Agent service** (Part 7) | Python, LangGraph, FastAPI | Runs agent tasks as a fixed graph (plan, search, read, compare, write, propose, approval, execute), checkpointing after every step and pausing for approval; enforces step, model-call and cost limits. Internal only: the Core API calls it. Reads and writes only through the MCP server with a task-scoped token. | schema `agent_checkpoints` | `agent/` |
 | **Web UI** | Plain HTML + JS, embedded in the API binary | Screens for every role. Same origin as the API, so cookies work without CORS. | — | `web/` |
 | **LLM Gateway** | Go, `net/http`, Anthropic SDK | One OpenAI-format API for every model: alias → routes, workspace AI policy, fallback before the first token, per-workspace rate limit, usage and cost per call. | `llm_usage`; Redis `gateway:ratelimit:*` | `gateway/` |
 | **RAG server** | Python 3.13, grpcio | Answers a question for the Core API: embed, search Qdrant, re-check access in Postgres, stream the model's answer with numbered citations. For MCP tools also searches without a model call and returns a document's text. Stateless. | — | `rag/src/rag/main.py` |
@@ -176,7 +183,9 @@ flowchart TB
 | **Object storage** | RustFS (local) / Amazon S3 | The original files, private bucket, reached by browsers only through presigned URLs. | — | |
 
 Service-to-service calls carry a **service token** (`Authorization: Bearer`): the Core API to the
-RAG server, the RAG processes to the gateway. Browsers never reach the internal containers.
+RAG server and to the agent service, the RAG processes and the agent to the gateway. The agent's
+calls to the MCP server carry a member's task-scoped MCP token instead, so they can never reach
+more than that member. Browsers never reach the internal containers.
 
 ## 5. How the containers work together
 
@@ -248,7 +257,7 @@ Flows: [ask a question](flows/chat.md#44-ask-a-question), [retrieval](flows/chat
 
 `make up` starts the data stores with Docker Compose ([compose.yaml](../compose.yaml)); the four
 processes run on the host (`make run-api`, `run-gateway`, `run-rag`, `run-rag-worker`, and
-`run-mcp` for MCP clients), and
+`run-mcp` for MCP clients, `run-agent` for agent tasks), and
 `ollama serve` provides local models.
 
 ```mermaid
@@ -260,6 +269,7 @@ flowchart TB
             rag["RAG server :50051"]
             ing["Ingestion worker"]
             mcps["MCP server :8070"]
+            agt["Agent service :8060"]
             oll["Ollama :11434"]
         end
         subgraph docker ["Docker Compose (make up)"]
@@ -357,12 +367,21 @@ Rules that hold in every container. Each links to where it is enforced.
   role and the workspace's `mcp_clients_allowed` policy, and reuses the web app's checks
   (`SearchableVisibilities`, `GetDocument`). The MCP server forwards the token and decides
   nothing ([flows 51–55](flows/mcp.md), [ADR 0008](adr/0008-mcp-server.md)).
+- **An agent acts for one member, and writes only what that member approved.** The Core API mints
+  a 30-minute MCP token for the task's owner on every start, resume and decision (membership
+  re-checked each time); every MCP call re-reads the owner's role; the one write, `save_draft`,
+  runs only if an approval row matches the SHA-256 of its exact inputs, and the owner's role is
+  checked again when it runs. Cancelling revokes the task's tokens ([flows 56–61](flows/agent.md),
+  [ADR 0009](adr/0009-agent.md)).
 
 | Role | Documents | Ask over | Members | Invitations, roles | AI settings | MCP tools (own token) |
 |---|---|---|---|---|---|---|
 | admin | all, manage | `internal` + `client_common` | view | manage | view, change (incl. allow MCP) | search + read `internal`, `client_common` (ready) |
 | staff | all, manage | `internal` + `client_common` | view | — | view | search + read `internal`, `client_common` (ready) |
 | client | `client_common` and `ready` only, read | `client_common` | — | — | — | search + read `client_common` (ready) |
+
+The agent runs with its owner's row: any member may start a task and it reads what they may read;
+saving the approved draft needs a role that manages documents (admin, staff) at the moment it runs.
 
 ### 7.2 Authentication
 
@@ -427,6 +446,8 @@ What a user notices when one part is down, and what recovers by itself.
 | **Qdrant** | Asking fails (503); indexing retries. | Can be rebuilt with `make rag-reindex`. |
 | **Ingestion worker** | New or changed documents stay `pending`; questions use the last index (access still re-checked). | Pending messages wait in the stream. |
 | **MCP server** | MCP clients cannot connect; the web UI is unaffected. | Stateless: restart; clients reconnect with the same token. |
+| **Agent service** | New tasks are created but not started (`started: false`); open tasks show `unavailable`. Nothing else is affected. | Restart it; each task resumes from its last checkpoint when its owner clicks Resume (a fresh token is minted). |
+| **MCP server or gateway, during an agent run** | The run stops as `interrupted` at the step that failed; finished steps are kept. | Resume from the UI. |
 | **RAG server, for MCP tools** | `search_documents` / `get_document` return a tool error ("unavailable, try again later"), not a protocol error, so the client's model can say so. | Next call. |
 
 ## 9. Quality: what was measured
@@ -442,6 +463,8 @@ What a user notices when one part is down, and what recovers by itself.
 | vLLM on a GPU | not measured yet (needs a rented GPU) | runbook in [inference/README.md](../inference/README.md) |
 | Gateway overhead per streamed request | p50 2.2 ms, p95 2.8 ms | `make bench-gateway`, [Part 3](learnings/part-3-llm-gateway.md#4-measurements) |
 | Integration tests | every repository function exercised against real Postgres | `make test` |
+| Agent eval (Part 7, local models) | 4/4 tasks succeed; source recall 100%; expected facts in every draft; client run safe; median 11 s to the proposal; 2.5 model calls per task | `make agent-eval`, [Part 7](learnings/part-7-agent.md#4-measurements) |
+| Agent durability (Part 7) | SIGKILL mid-run → `interrupted`, resume continues at the unfinished step without repeating earlier ones; a crash after the save re-runs it and gets the same document; changed inputs → 403 `approval_required`; demoted owner → 403 at execution | `agent/tests/test_runs.py`, `api/cmd/api/agent_test.go`, live run in [Part 7](learnings/part-7-agent.md#4-measurements) |
 | MCP access (Part 6) | client token: internal document 404 by direct call, search under `client_common` only; revoke, policy off, removal → 401 on the next call; demotion → new role on the next call | `api/cmd/api/mcp_test.go`, `mcp/cmd/mcp/main_test.go`, live run in [Part 6](learnings/part-6-mcp.md#4-what-was-verified) |
 
 ## 10. Risks and technical debt
@@ -462,6 +485,9 @@ Known gaps, collected from each part's "left for later". Ordered by risk.
 | No per-workspace token or cost budgets | One workspace can spend a lot within its rate limit | Gateway budgets |
 | MCP tokens are pasted by hand (no OAuth flow) | A token copied into a config file can leak; mitigated by the prefix, ≤ 90-day lifetime, 5-token limit, admin switch and revoke | OAuth 2.1 authorization for MCP ([ADR 0008](adr/0008-mcp-server.md)) |
 | What an MCP client's model does with the text it reads | Leaves Enclave's control once read | Admin opt-in per workspace; read-only tools |
+| Agent checkpoints are never deleted | `agent_checkpoints` grows with every step of every task | Cleanup of finished threads |
+| Prompt injection through documents | A document can contain instructions the agent's model follows, steering the draft | The model chooses no actions (fixed graph); the only write is reviewed by a person with the exact text shown |
+| The agent's in-memory run state | A cancelled run is forgotten by the agent after a restart | The Core API's `cancelled_at` is authoritative; nothing resumes a cancelled task |
 
 ## 11. Glossary
 
@@ -487,4 +513,8 @@ Known gaps, collected from each part's "left for later". Ordered by risk.
 | **KV cache** | The attention keys and values of every token already processed, kept on the GPU so each new token needs one forward pass. Its size limits how many requests run together. |
 | **MCP** | Model Context Protocol: a JSON-RPC protocol that lets an AI application (the *client*, e.g. Claude Desktop) discover and call *tools* offered by a *server*. Enclave's MCP server offers `search_documents` and `get_document`. |
 | **MCP token** | A personal secret (`enc_mcp_...`) a member creates so one MCP client can act as them in one workspace, read-only. |
+| **Agent task / run** | A task is a goal a member gives the agent (a row in `agent_tasks`); its run is the graph execution, saved as LangGraph checkpoints. |
+| **Checkpoint** | The run's state saved after a step, so a restarted process continues from the last completed step. |
+| **Interrupt** | LangGraph's pause: a step calls `interrupt()`, the run is saved and stops until resumed with a value (here, the owner's decision). |
+| **Approval binding** | An approval stores the hash of the exact action inputs; the action runs only with inputs of that hash. |
 | **Quantization** | Storing weights in fewer bits (8, 4) to fit a bigger model or leave more memory for the KV cache, at some loss of quality. |

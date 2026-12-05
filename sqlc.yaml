@@ -83,3 +83,11 @@ sql:
       go:
         <<: *go
         out: api/internal/mcpaccess/infra/db
+
+  - engine: postgresql
+    schema: migrations
+    queries: api/internal/agent/infra/queries.sql
+    gen:
+      go:
+        <<: *go
+        out: api/internal/agent/infra/db

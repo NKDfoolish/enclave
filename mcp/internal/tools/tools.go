@@ -1,5 +1,6 @@
 // Package tools is Enclave's MCP server: two read-only tools, search_documents and
-// get_document, served over the streamable HTTP transport behind a bearer token.
+// get_document, served over the streamable HTTP transport behind a bearer token. Tokens minted
+// for an agent task (Part 7) also see save_draft, the agent's one write action.
 //
 // The server decides nothing about access. The verifier asks the Core API who the token
 // belongs to (and rejects it if revoked, expired, or the workspace turned MCP off); each tool
@@ -24,20 +25,36 @@ import (
 // Every request is verified again, so this only satisfies the SDK's expiry check.
 const sessionTTL = time.Minute
 
-// tokenKey holds the raw token in auth.TokenInfo.Extra, so tools can forward it.
-const tokenKey = "token"
+// Keys of auth.TokenInfo.Extra: the raw token (forwarded by tools) and the token's kind.
+const (
+	tokenKey = "token"
+	kindKey  = "kind"
+)
+
+// kindAgent is the kind of a token minted for one agent task.
+const kindAgent = "agent"
 
 // Core is the Core API as the tools use it.
 type Core interface {
 	Session(ctx context.Context, token string) (coreapi.Session, error)
 	Search(ctx context.Context, token, requestID, query string, limit int) ([]coreapi.Passage, error)
 	Document(ctx context.Context, token, requestID, documentID string, maxChars int) (coreapi.Document, error)
+	SaveDraft(ctx context.Context, token, requestID, taskID, actionID, title, content string) (coreapi.Draft, error)
 }
 
 // Handler returns the /mcp endpoint: bearer-token check, then the MCP streamable HTTP transport.
 func Handler(core Core, logger *slog.Logger) http.Handler {
-	server := NewServer(core, logger)
-	transport := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
+	clientServer := NewServer(core, logger)
+	agentServer := NewAgentServer(core, logger)
+	// The token was verified before this runs, so its kind picks the tool list: MCP clients never
+	// see save_draft, and the Core API refuses it for them anyway.
+	serverFor := func(r *http.Request) *mcp.Server {
+		if info := auth.TokenInfoFromContext(r.Context()); info != nil && info.Extra[kindKey] == kindAgent {
+			return agentServer
+		}
+		return clientServer
+	}
+	transport := mcp.NewStreamableHTTPHandler(serverFor, &mcp.StreamableHTTPOptions{
 		// Stateless: no session kept between requests, so any replica can serve any request,
 		// and nothing about the caller is cached; each request carries and re-proves its token.
 		Stateless: true,
@@ -69,6 +86,7 @@ func Verifier(core Core) auth.TokenVerifier {
 				tokenKey:       token,
 				"workspace_id": session.WorkspaceID,
 				"role":         session.Role,
+				kindKey:        session.Kind,
 			},
 		}, nil
 	}
@@ -99,6 +117,21 @@ func NewServer(core Core, logger *slog.Logger) *mcp.Server {
 			"(one per PDF page or heading). Long documents are cut at max_chars and marked truncated.",
 		Annotations: readOnly,
 	}, t.getDocument)
+	return server
+}
+
+// NewAgentServer builds the server agent tokens see: the read tools plus save_draft.
+func NewAgentServer(core Core, logger *slog.Logger) *mcp.Server {
+	server := NewServer(core, logger)
+	t := &toolset{core: core, logger: logger}
+	mcp.AddTool(server, &mcp.Tool{
+		Name:  "save_draft",
+		Title: "Save an approved draft",
+		Description: "Save a draft as an internal document of the workspace. It runs only after the user " +
+			"approved this action_id with exactly this title and content; otherwise it fails with " +
+			"\"approval_required\". Saving the same approved draft again returns the same document.",
+		Annotations: &mcp.ToolAnnotations{IdempotentHint: true, DestructiveHint: new(bool), OpenWorldHint: new(bool)},
+	}, t.saveDraft)
 	return server
 }
 
@@ -147,6 +180,26 @@ func (t *toolset) getDocument(ctx context.Context, req *mcp.CallToolRequest, in 
 		return nil, coreapi.Document{}, toolError(err)
 	}
 	return nil, document, nil
+}
+
+// DraftInput is the save_draft arguments.
+type DraftInput struct {
+	TaskID   string `json:"task_id" jsonschema:"the agent task the approval belongs to"`
+	ActionID string `json:"action_id" jsonschema:"the approved action's id"`
+	Title    string `json:"title" jsonschema:"the approved document title"`
+	Content  string `json:"content" jsonschema:"the approved document text (markdown)"`
+}
+
+// saveDraft handles a save_draft call.
+func (t *toolset) saveDraft(ctx context.Context, req *mcp.CallToolRequest, in DraftInput) (*mcp.CallToolResult, coreapi.Draft, error) {
+	started := time.Now()
+	token, requestID := callerOf(req)
+	draft, err := t.core.SaveDraft(ctx, token, requestID, in.TaskID, in.ActionID, in.Title, in.Content)
+	t.logCall(ctx, "save_draft", requestID, started, err)
+	if err != nil {
+		return nil, coreapi.Draft{}, toolError(err)
+	}
+	return nil, draft, nil
 }
 
 // callerOf returns the verified token and the request ID of the HTTP request carrying the call.

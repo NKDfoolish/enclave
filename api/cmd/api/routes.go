@@ -1,10 +1,16 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"net/url"
 
+	"github.com/google/uuid"
+
+	agentapp "enclave/api/internal/agent/app"
+	agentdomain "enclave/api/internal/agent/domain"
+	agenttransport "enclave/api/internal/agent/transport"
 	chatapp "enclave/api/internal/chat/app"
 	chattransport "enclave/api/internal/chat/transport"
 	"enclave/api/internal/config"
@@ -28,6 +34,7 @@ type services struct {
 	document  *documentapp.Service
 	chat      *chatapp.Service
 	mcpaccess *mcpaccessapp.Service
+	agent     *agentapp.Service
 	rag       diagnostics.RAGPinger
 }
 
@@ -46,6 +53,7 @@ func routes(cfg config.Config, logger *slog.Logger, svc services) http.Handler {
 	documenttransport.NewHandler(svc.document, logger).RegisterRoutes(mux, identity.RequireAuth)
 	chattransport.NewHandler(svc.chat, logger).RegisterRoutes(mux, identity.RequireAuth)
 	mcpaccesstransport.NewHandler(svc.mcpaccess, logger).RegisterRoutes(mux, identity.RequireAuth)
+	agenttransport.NewHandler(svc.agent, logger).RegisterRoutes(mux, identity.RequireAuth)
 
 	// Unknown /v1 paths get a JSON 404 instead of falling through to the web UI.
 	mux.HandleFunc("/v1/", func(w http.ResponseWriter, r *http.Request) {
@@ -70,4 +78,28 @@ func origin(endpoint string) string {
 		return ""
 	}
 	return u.Scheme + "://" + u.Host
+}
+
+// newAgent builds the agent context and connects it to MCP access in both directions: the agent
+// mints task tokens there, and the MCP save_draft endpoint executes approved drafts here.
+func newAgent(mcp *mcpaccessapp.Service, workspaces agentapp.Memberships, documents agentapp.Documents, runner agentapp.Runner, repo agentapp.Repository) *agentapp.Service {
+	agent := agentapp.NewService(workspaces, mcp, documents, runner, repo)
+	mcp.SetDrafts(draftsAdapter{agent: agent})
+	return agent
+}
+
+// draftsAdapter lets the mcpaccess context call the agent context without importing it.
+type draftsAdapter struct {
+	agent *agentapp.Service
+}
+
+// ExecuteApprovedDraft converts the MCP call into the agent's input.
+func (a draftsAdapter) ExecuteApprovedDraft(ctx context.Context, in mcpaccessapp.DraftInput) (uuid.UUID, bool, error) {
+	return a.agent.ExecuteApprovedDraft(ctx, agentapp.ExecuteDraftInput{
+		UserID:      in.UserID,
+		WorkspaceID: in.WorkspaceID,
+		TaskID:      in.TaskID,
+		ActionID:    in.ActionID,
+		Args:        agentdomain.DraftArgs{Title: in.Title, Content: in.Content},
+	})
 }

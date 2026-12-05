@@ -295,6 +295,10 @@ func TestChatCompletion(t *testing.T) {
 		if status != http.StatusOK || header.Get("X-Enclave-Provider") != "local" || header.Get("X-Enclave-Provider-Model") != "local-model" {
 			t.Fatalf("status %d, headers %v", status, header)
 		}
+		// The test catalog has no prices, so the reported cost is 0, but it is reported.
+		if header.Get("X-Enclave-Cost-Microusd") != "0" {
+			t.Fatalf("cost header = %q, want 0", header.Get("X-Enclave-Cost-Microusd"))
+		}
 		choice := body["choices"].([]any)[0].(map[string]any)
 		if choice["message"].(map[string]any)["content"] != "Xin chào!" || choice["finish_reason"] != "stop" {
 			t.Fatalf("choice = %v", choice)

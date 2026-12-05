@@ -6,7 +6,7 @@ written.
 
 | Store | Holds | Source of truth for |
 |---|---|---|
-| [Postgres](#postgres) | users, workspaces, documents, outbox, AI settings, LLM usage, index state, conversations | everything, including access |
+| [Postgres](#postgres) | users, workspaces, documents, outbox, AI settings, LLM usage, index state, conversations, MCP tokens, agent tasks and approvals; agent run checkpoints in their own schema | everything, including access |
 | [Redis](#redis) | revoked logins, used refresh tokens, rate-limit buckets, ingestion stream | nothing durable: losing it logs nobody in and loses no job |
 | [Qdrant](#qdrant) | chunk vectors with a copy of the document's workspace and visibility | nothing: rebuilt from Postgres + storage (flow 41) |
 | [Object storage](#object-storage) | the uploaded files | file bytes |
@@ -43,7 +43,10 @@ A table has one writer. Other services may read it, never write it.
 | [documents](#documents) | Core API `document` | RAG worker, RAG server (access re-check), `reindex.py` | 00003 |
 | [outbox_jobs](#outbox_jobs) | Core API (any context, through `platform/outbox`) | — | 00003 |
 | [workspace_ai_settings](#workspace_ai_settings) | Core API `workspace` | gateway (every call), Core API `mcpaccess` (every MCP call) | 00004, 00007 |
-| [mcp_tokens](#mcp_tokens) | Core API `mcpaccess` | — | 00007 |
+| [mcp_tokens](#mcp_tokens) | Core API `mcpaccess` | — | 00007, 00008 |
+| [agent_tasks](#agent_tasks) | Core API `agent` | — | 00008 |
+| [agent_approvals](#agent_approvals) | Core API `agent` | — | 00008 |
+| [schema `agent_checkpoints`](#schema-agent_checkpoints) | agent service (LangGraph's checkpointer) | — | 00008 (schema), tables by the library |
 | [llm_usage](#llm_usage) | gateway | — (reports, later) | 00004 |
 | [document_index](#document_index) | RAG worker | Core API `document` (shows indexing progress) | 00005, 00006 |
 | [conversations](#conversations) | Core API `chat` | — | 00005 |
@@ -65,6 +68,10 @@ erDiagram
     users |o--o{ workspace_ai_settings : "updated_by"
     workspaces ||--o{ mcp_tokens : "scoped to"
     users ||--o{ mcp_tokens : "acts as"
+    agent_tasks |o--o{ mcp_tokens : "minted for"
+    workspaces ||--o{ agent_tasks : "contains"
+    users ||--o{ agent_tasks : "owns"
+    agent_tasks ||--o{ agent_approvals : "decisions"
     workspaces ||--o{ llm_usage : "billed to"
     workspaces ||--o{ conversations : "contains"
     users ||--o{ conversations : "owns"
@@ -145,6 +152,25 @@ erDiagram
         timestamptz expires_at
         timestamptz revoked_at
         timestamptz last_used_at
+        text kind
+        uuid task_id FK
+    }
+    agent_tasks {
+        uuid id PK
+        uuid workspace_id FK
+        uuid user_id FK
+        text goal
+        timestamptz cancelled_at
+    }
+    agent_approvals {
+        uuid id PK
+        uuid task_id FK
+        text action_id
+        text action
+        bytea args_hash
+        text decision
+        timestamptz executed_at
+        uuid document_id
     }
     llm_usage {
         bigint id PK
@@ -257,7 +283,9 @@ Indexes:
 
 A file in a workspace's library: metadata here, bytes in [object storage](#object-storage).
 Queries: `api/internal/document/infra/queries.sql`. Flows: 19–26. State diagram:
-[documents flows](flows/documents.md).
+[documents flows](flows/documents.md). An approved agent draft (flow 59) is a document too:
+filename `draft.md`, markdown, `internal`, uploaded by the task's owner, with an ID derived from
+the task and action (UUIDv5) so saving it twice finds the same row.
 
 | Column | Type | Null | Default | Meaning |
 |---|---|---|---|---|
@@ -343,9 +371,13 @@ list, revoke), 52–55 (every MCP call). Queries: `api/internal/mcpaccess/infra/
 | `expires_at` | timestamptz | no | | `created_at` + 1–90 days (default 30). `CHECK (expires_at > created_at)`. |
 | `revoked_at` | timestamptz | yes | | Set when the member revokes it. |
 | `last_used_at` | timestamptz | yes | | Last successful authentication, written at most once a minute per token (the `UPDATE` skips fresher rows), so a busy client does not write on every call. |
+| `kind` | text | no | `'client'` | `client`: a member's own MCP client (Part 6). `agent`: minted by the Core API for one agent task run (Part 7, flows 56, 58, 60); lives 30 minutes, works even when `mcp_clients_allowed` is off, and alone may call `save_draft`. |
+| `task_id` | uuid | yes | | FK → `agent_tasks`, cascade. Set exactly for `kind = 'agent'` (`CHECK ((kind = 'agent') = (task_id IS NOT NULL))`). Cancelling the task revokes every token with this ID. |
 
 A token is **live** while `revoked_at IS NULL AND expires_at > now()`. A member holds at most 5
-live tokens per workspace (checked by the application, `409 too_many_tokens`).
+live **client** tokens per workspace (checked by the application, `409 too_many_tokens`); the
+token list, the limit and member-initiated revocation only see `kind = 'client'`, so agent tokens
+are invisible to the member and do not use up their five.
 
 Indexes:
 
@@ -355,6 +387,65 @@ Indexes:
 - `mcp_tokens_workspace_user_idx (workspace_id, user_id)` — a member's tokens, for the web UI and
   the 5-token limit. Every other query filters by both columns, so one member can never list or
   revoke another's token, admins included.
+- `mcp_tokens_task_idx (task_id) WHERE task_id IS NOT NULL` — revoke a task's tokens on cancel.
+  Partial: client tokens, the majority, are not in it.
+
+### agent_tasks
+
+A goal a member gives the agent (Part 7, [ADR 0009](adr/0009-agent.md)). Owned by the Core API
+`agent` context; only the owner sees or steers it, like conversations. The run itself (steps,
+sources, draft) is in the agent's checkpoints, not here. Flows: 56–61. Queries:
+`api/internal/agent/infra/queries.sql`.
+
+| Column | Type | Null | Default | Meaning |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | Primary key; also the LangGraph thread ID of the run. |
+| `workspace_id` | uuid | no | | FK → `workspaces`, cascade. |
+| `user_id` | uuid | no | | FK → `users`, cascade. The owner: the only member who sees the task, and whose permissions the agent runs with. |
+| `goal` | text | no | | 1–2000 characters. Sent to the agent and its model; never logged. |
+| `created_at` | timestamptz | no | `now()` | |
+| `cancelled_at` | timestamptz | yes | | Set once by cancel (flow 61). Overrides whatever the agent reports: a cancelled task always shows `cancelled`, and no decision or execution is accepted. |
+
+Index: `agent_tasks_workspace_user_idx (workspace_id, user_id, created_at DESC)` — the owner's
+tasks, newest first (the list shows the latest 50).
+
+### agent_approvals
+
+A human decision on one proposed action of a task, bound to exactly one set of inputs. Flows 58
+(record), 59 (check and execute).
+
+| Column | Type | Null | Default | Meaning |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | Primary key. |
+| `task_id` | uuid | no | | FK → `agent_tasks`, cascade. |
+| `action_id` | text | no | | The agent's ID for the proposal (`save_draft-1`). Also an input of the saved document's ID (UUIDv5 of task and action), which makes the action idempotent. |
+| `action` | text | no | | The action's name (`save_draft`). |
+| `args_hash` | bytea | no | | SHA-256 of `action ‖ 0x00 ‖ title ‖ 0x00 ‖ content`, the inputs the owner approved (edited or not). Go (`agent/domain.ArgsHash`) and Python (`agent.domain.actions.args_hash`) compute it the same way; tests in both pin one value. |
+| `decision` | text | no | | `approved` or `rejected`. Only an `approved` row with a matching hash lets the action run. |
+| `decided_by` | uuid | yes | | FK → `users`, `ON DELETE SET NULL`. Who decided (the owner). |
+| `decided_at` | timestamptz | no | `now()` | |
+| `executed_at` | timestamptz | yes | | Set by the first successful execution. A second call returns `document_id` with `replayed: true` and saves nothing. |
+| `document_id` | uuid | yes | | The document the action created. No foreign key: the document may be deleted later, and the record of what was approved stays. |
+
+`UNIQUE (task_id, action_id, args_hash)`: deciding the same inputs twice updates nothing (the
+insert's `ON CONFLICT` returns the existing row); deciding different inputs adds a row, so the
+history shows every version that was approved or rejected.
+
+### schema `agent_checkpoints`
+
+LangGraph's Postgres checkpointer (`langgraph-checkpoint-postgres`, `AsyncPostgresSaver`) keeps
+every agent run here: `checkpoints` (one row per step: the state's channel versions and
+metadata), `checkpoint_blobs` (the state values, serialized), `checkpoint_writes` (pending writes
+of a step, including interrupts) and `checkpoint_migrations` (the library's own schema version).
+Migration 00008 creates only the empty schema; the agent service's `setup()` creates and upgrades
+the tables at startup (`agent/src/agent/infra/checkpoints.py`), because their layout belongs to the
+library and changes with it. `thread_id` is the task ID.
+
+What the state holds: goal, workspace ID, search queries, sources (document IDs and titles), the
+read documents' text (up to 12,000 characters each), the comparison, the draft, the pending or
+approved action, usage counters and step log. Never the MCP token: it travels in LangGraph's
+runtime context, which is not saved (tested in `agent/tests/test_runs.py`). Rows are not deleted
+yet; a cleanup of finished threads is future work.
 
 ### llm_usage
 
@@ -449,6 +540,7 @@ Index: `conversation_messages_conversation_idx (conversation_id, id)` — load a
 | `00005_search_index_and_conversations.sql` | `document_index`, `conversations`, `conversation_messages` |
 | `00006_rag_provenance_and_backfill.sql` | `conversation_messages.source_document_ids`, `document_index.indexed_title`; queues a `document.sync_search_index` job for every ready document (data migration) |
 | `00007_mcp_access.sql` | `workspace_ai_settings.mcp_clients_allowed`, `mcp_tokens` |
+| `00008_agent.sql` | `agent_tasks`, `agent_approvals`, `mcp_tokens.kind` and `task_id`, schema `agent_checkpoints` |
 
 ---
 
@@ -497,7 +589,7 @@ RustFS locally, Amazon S3 in AWS ([ADR 0003](adr/0003-document-storage.md)). One
 
 | Key | Content | Written by | Read by | Deleted by |
 |---|---|---|---|---|
-| `workspaces/{workspace_id}/documents/{document_id}` | The uploaded file, byte for byte | the browser, through a presigned PUT (15 min, exact size and type) | content check (flow 20), RAG worker (flow 39), the browser through a presigned GET (60 s) | outbox job `document.delete_object` (flows 20, 25, 26) |
+| `workspaces/{workspace_id}/documents/{document_id}` | The uploaded file, byte for byte | the browser, through a presigned PUT (15 min, exact size and type); for an agent draft the Core API itself (`SaveText`, flow 59) | content check (flow 20), RAG worker (flow 39), the browser through a presigned GET (60 s) | outbox job `document.delete_object` (flows 20, 25, 26) |
 
 The key is built from IDs only (`document/domain.StorageKey`), and stored in
 `documents.storage_key`. The bucket allows CORS only from the app's origin.

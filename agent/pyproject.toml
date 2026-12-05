@@ -1,0 +1,60 @@
+[project]
+name = "enclave-agent"
+version = "0.1.0"
+description = "Enclave agent service: multi-step document tasks with human approval (Part 7)"
+requires-python = ">=3.13"
+dependencies = [
+    # The graph runtime: state, checkpoints after every step, interrupt() for approvals.
+    "langgraph>=1.0",
+    # Postgres checkpointer, so a run survives a restart and resumes where it stopped.
+    "langgraph-checkpoint-postgres>=3.0",
+    "psycopg[binary]>=3.3.8",
+    "psycopg-pool>=3.2.6",
+    # The agent reads and writes only through Enclave's MCP server (Part 6).
+    "mcp>=1.20",
+    # Model calls go through the LLM Gateway's OpenAI-compatible API.
+    "openai>=2.0",
+    # The internal HTTP API the Core API calls.
+    "fastapi>=0.120",
+    "uvicorn>=0.38",
+    "httpx>=0.28",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4",
+    "pytest-asyncio>=1.2",
+    "ruff>=0.12",
+]
+
+[tool.uv]
+# Run as an application, not an installable package; imports resolve via pythonpath below.
+package = false
+# Resolve only releases at least two weeks old, transitive dependencies included.
+exclude-newer = "2026-11-20T00:00:00Z"
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = [
+    # langsmith (a langgraph dependency, unused here) calls a deprecated asyncio function.
+    "ignore::DeprecationWarning:langsmith.*",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+# Same rule sets as rag/: see rag/pyproject.toml for what each one checks.
+select = ["E", "F", "I", "UP", "B", "N", "D", "SIM", "RUF"]
+# D107: __init__ arguments are described in the class docstring (Google style).
+ignore = ["D107"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D"]

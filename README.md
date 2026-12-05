@@ -8,7 +8,7 @@ A private document workspace: businesses keep a document library, share selected
 
 | Path | What it is | Status |
 |---|---|---|
-| `api/` | Core API (Go): accounts, JWT auth, workspaces, roles, document library, AI settings, conversations, MCP access tokens. Layout: [ADR 0001](docs/adr/0001-go-code-structure.md) | Part 6 |
+| `api/` | Core API (Go): accounts, JWT auth, workspaces, roles, document library, AI settings, conversations, MCP access tokens, agent tasks and approvals. Layout: [ADR 0001](docs/adr/0001-go-code-structure.md) | Part 7 |
 | `gateway/` | LLM Gateway (Go): OpenAI-format chat and embeddings over Ollama, NVIDIA NIM and Anthropic, with fallback, rate limits and usage accounting. [ADR 0004](docs/adr/0004-llm-gateway.md) | Part 3 |
 | `internal/platform/` | Go plumbing shared by the services (HTTP server, Postgres, Redis, config, ...) | |
 | `migrations/` | SQL migrations for the shared Postgres database (goose) | |
@@ -18,8 +18,9 @@ A private document workspace: businesses keep a document library, share selected
 | `*/infra/db/` | Typed queries generated from `infra/queries.sql` (`make sqlc`, committed). [ADR 0006](docs/adr/0006-sqlc-for-data-access.md) | |
 | `web/` | Browser UI (plain HTML/JS, embedded in the API binary) | Part 4 |
 | `inference/` | Self-hosted models: vLLM compose file for a GPU host, and a benchmark for any OpenAI-compatible server. [ADR 0007](docs/adr/0007-self-hosted-inference.md), [runbook](inference/README.md) | Part 5 (GPU run pending) |
-| `mcp/` | MCP server (Go, official SDK): `search_documents` and `get_document` for MCP clients, with a member's personal token. [ADR 0008](docs/adr/0008-mcp-server.md), [README](mcp/README.md) | Part 6 |
-| `agent/`, `infra/` | Later parts | Not started |
+| `mcp/` | MCP server (Go, official SDK): `search_documents` and `get_document` for MCP clients, with a member's personal token; `save_draft` for the agent. [ADR 0008](docs/adr/0008-mcp-server.md), [README](mcp/README.md) | Part 6 |
+| `agent/` | Agent service (Python, LangGraph): searches, compares and drafts through MCP, checkpoints every step in Postgres, saves only what the member approved. [ADR 0009](docs/adr/0009-agent.md), [README](agent/README.md) | Part 7 |
+| `infra/` | Deployment (AWS) | Part 8, not started |
 
 Go services share one module at the repo root (`go.mod`).
 
@@ -68,6 +69,14 @@ Ragas scores); `make rag-reindex` re-queues every document after changing the em
 workspace's AI settings, a member creates a token under "MCP access tokens", and any MCP client
 connects to `http://localhost:8070/mcp` with `Authorization: Bearer <token>`. Setup for Claude
 Code, Claude Desktop and MCP Inspector: [mcp/README.md](mcp/README.md).
+
+### Agent
+
+`make run-agent` starts the agent service on `:8060` (it needs `run-mcp`, `run-api` and the
+gateway). In a workspace, **Agent tasks** takes a goal; the agent reads with your access, drafts a
+response and waits for your approval before saving it. `make agent-eval` runs the fixed
+evaluation and compares against `agent/eval/results/baseline.json`. Details:
+[agent/README.md](agent/README.md).
 
 ### LLM Gateway
 
@@ -130,9 +139,14 @@ Errors look like `{"error": {"code": "...", "message": "...", "request_id": "...
 | `GET` | `/v1/mcp/session` | MCP token (`Authorization: Bearer enc_mcp_...`): who the token acts as |
 | `POST` | `/v1/mcp/search` | MCP token: `{query, limit}` → passages the member may read |
 | `GET` | `/v1/mcp/documents/{docID}` | MCP token: `?max_chars=` → the document's text, if the member may read it |
+| `POST` | `/v1/mcp/drafts` | agent MCP token of the same task: `{task_id, action_id, title, content}` → `{document_id, replayed}`, only if the owner approved exactly these inputs |
+| `POST`, `GET` | `/v1/workspaces/{id}/agent/tasks` | members (start `{goal}` → `{task, started}`; list own) |
+| `GET` | `/v1/workspaces/{id}/agent/tasks/{taskID}` | the task's owner: task and run (status, steps, sources, draft, pending action, usage) |
+| `POST` | `/v1/workspaces/{id}/agent/tasks/{taskID}/decision` | owner: `{action_id, decision: approve\|reject, title?, content?}` |
+| `POST` | `/v1/workspaces/{id}/agent/tasks/{taskID}/resume`, `.../cancel` | owner |
 | `POST`, `GET` | `/v1/workspaces/{id}/conversations` | members (start; list own) |
 | `GET`, `DELETE` | `/v1/workspaces/{id}/conversations/{conversationID}` | the conversation's owner only |
 | `POST` | `/v1/workspaces/{id}/conversations/{conversationID}/messages` | owner: ask; the answer streams as Server-Sent Events (`sources`, `delta`, `done`) |
 
 Non-members get `404` for anything inside a workspace, so workspace IDs cannot be probed.
-Authentication design: [ADR 0002](docs/adr/0002-jwt-authentication.md). Document storage: [ADR 0003](docs/adr/0003-document-storage.md). LLM Gateway: [ADR 0004](docs/adr/0004-llm-gateway.md). RAG and Q&A: [ADR 0005](docs/adr/0005-rag-and-qa.md). Data access with sqlc: [ADR 0006](docs/adr/0006-sqlc-for-data-access.md). Self-hosted inference: [ADR 0007](docs/adr/0007-self-hosted-inference.md). MCP server: [ADR 0008](docs/adr/0008-mcp-server.md).
+Authentication design: [ADR 0002](docs/adr/0002-jwt-authentication.md). Document storage: [ADR 0003](docs/adr/0003-document-storage.md). LLM Gateway: [ADR 0004](docs/adr/0004-llm-gateway.md). RAG and Q&A: [ADR 0005](docs/adr/0005-rag-and-qa.md). Data access with sqlc: [ADR 0006](docs/adr/0006-sqlc-for-data-access.md). Self-hosted inference: [ADR 0007](docs/adr/0007-self-hosted-inference.md). MCP server: [ADR 0008](docs/adr/0008-mcp-server.md). Agent: [ADR 0009](docs/adr/0009-agent.md).

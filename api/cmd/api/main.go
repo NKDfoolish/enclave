@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	agentinfra "enclave/api/internal/agent/infra"
 	chatapp "enclave/api/internal/chat/app"
 	chatinfra "enclave/api/internal/chat/infra"
 	"enclave/api/internal/config"
@@ -84,6 +85,8 @@ func run(logger *slog.Logger) error {
 	workspaces := workspaceapp.NewService(workspaceinfra.NewRepository(pool))
 	documents := documentapp.NewService(workspaces, documentinfra.NewRepository(pool), store,
 		documentinfra.NewSearchIndex(redisClient), cfg.MaxDocumentBytes)
+	mcpAccess := mcpaccessapp.NewService(workspaces, workspaces, documents,
+		mcpaccessinfra.NewLibrary(rag), mcpaccessinfra.NewRepository(pool))
 	svc := services{
 		identity: identityapp.NewService(
 			identityinfra.NewRepository(pool),
@@ -97,8 +100,9 @@ func run(logger *slog.Logger) error {
 		workspace: workspaces,
 		document:  documents,
 		chat:      chatapp.NewService(workspaces, documents, chatinfra.NewAnswerer(rag), chatinfra.NewRepository(pool)),
-		mcpaccess: mcpaccessapp.NewService(workspaces, workspaces, documents,
-			mcpaccessinfra.NewLibrary(rag), mcpaccessinfra.NewRepository(pool)),
+		mcpaccess: mcpAccess,
+		agent: newAgent(mcpAccess, workspaces, documents,
+			agentinfra.NewRunner(cfg.AgentURL, cfg.AgentServiceToken, 30*time.Second), agentinfra.NewRepository(pool)),
 		rag: rag,
 	}
 

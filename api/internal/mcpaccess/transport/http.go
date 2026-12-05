@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 
+	agentdomain "enclave/api/internal/agent/domain"
 	"enclave/api/internal/authn"
 	"enclave/api/internal/mcpaccess/app"
 	"enclave/api/internal/mcpaccess/domain"
@@ -48,6 +49,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, requireAuth httpserver.Midd
 	mux.Handle("GET /v1/mcp/session", h.requireToken(h.session))
 	mux.Handle("POST /v1/mcp/search", h.requireToken(h.search))
 	mux.Handle("GET /v1/mcp/documents/{documentID}", h.requireToken(h.readDocument))
+	mux.Handle("POST /v1/mcp/drafts", h.requireToken(h.saveDraft))
 }
 
 // --- Token management (web UI) ---
@@ -158,6 +160,9 @@ type sessionResponse struct {
 	UserID      string `json:"user_id"`
 	Role        string `json:"role"`
 	TokenID     string `json:"token_id"`
+	// Kind is "client" or "agent"; the MCP server offers the save_draft tool to agent tokens only.
+	Kind   string `json:"kind"`
+	TaskID string `json:"task_id,omitempty"`
 }
 
 // session handles GET /v1/mcp/session: who the token belongs to, for the MCP server's verifier.
@@ -167,6 +172,8 @@ func (h *Handler) session(w http.ResponseWriter, _ *http.Request, session domain
 		UserID:      session.UserID.String(),
 		Role:        string(session.Role),
 		TokenID:     session.TokenID.String(),
+		Kind:        string(session.Kind),
+		TaskID:      optionalID(session.TaskID),
 	})
 }
 
@@ -258,6 +265,34 @@ func (h *Handler) readDocument(w http.ResponseWriter, r *http.Request, session d
 	httpserver.WriteJSON(w, http.StatusOK, response)
 }
 
+// saveDraft handles POST /v1/mcp/drafts {task_id, action_id, title, content}: the agent's one
+// write action, executed only with an approval of exactly these inputs (agent context).
+func (h *Handler) saveDraft(w http.ResponseWriter, r *http.Request, session domain.Session) {
+	var body struct {
+		TaskID   string `json:"task_id"`
+		ActionID string `json:"action_id"`
+		Title    string `json:"title"`
+		Content  string `json:"content"`
+	}
+	if err := httpserver.ReadJSON(w, r, &body); err != nil {
+		httpserver.WriteError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	taskID, err := uuid.Parse(body.TaskID)
+	if err != nil {
+		httpserver.WriteError(w, r, http.StatusBadRequest, "invalid_input", "task_id must be a UUID")
+		return
+	}
+	documentID, replayed, err := h.service.SaveDraft(r.Context(), session, app.SaveDraftInput{
+		TaskID: taskID, ActionID: body.ActionID, Title: body.Title, Content: body.Content,
+	})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"document_id": documentID.String(), "replayed": replayed})
+}
+
 // --- Helpers ---
 
 // pathID parses a UUID path value; an invalid one is reported as not found.
@@ -278,6 +313,18 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 	case errors.Is(err, domain.ErrInvalidToken):
 		w.Header().Set("WWW-Authenticate", `Bearer realm="enclave-mcp", error="invalid_token"`)
 		httpserver.WriteError(w, r, http.StatusUnauthorized, "invalid_token", domain.ErrInvalidToken.Error())
+	case errors.Is(err, domain.ErrAgentOnly):
+		httpserver.WriteError(w, r, http.StatusForbidden, "agent_only", domain.ErrAgentOnly.Error())
+	case errors.Is(err, agentdomain.ErrApprovalRequired):
+		httpserver.WriteError(w, r, http.StatusForbidden, "approval_required", agentdomain.ErrApprovalRequired.Error())
+	case errors.Is(err, agentdomain.ErrForbidden):
+		httpserver.WriteError(w, r, http.StatusForbidden, "forbidden", "your role does not allow adding documents")
+	case errors.Is(err, agentdomain.ErrTaskCancelled):
+		httpserver.WriteError(w, r, http.StatusConflict, "task_cancelled", agentdomain.ErrTaskCancelled.Error())
+	case errors.Is(err, agentdomain.ErrInvalidInput):
+		httpserver.WriteError(w, r, http.StatusBadRequest, "invalid_input", err.Error())
+	case errors.Is(err, agentdomain.ErrNotFound):
+		httpserver.WriteError(w, r, http.StatusNotFound, "not_found", "not found")
 	case errors.Is(err, domain.ErrMCPNotAllowed):
 		httpserver.WriteError(w, r, http.StatusForbidden, "mcp_not_allowed", domain.ErrMCPNotAllowed.Error())
 	case errors.Is(err, domain.ErrInvalidInput):
@@ -301,6 +348,14 @@ func (h *Handler) logError(r *http.Request, err error) {
 		slog.String("request_id", httpserver.RequestIDFrom(r.Context())),
 		slog.Any("err", err),
 	)
+}
+
+// optionalID formats id, or returns "" for nil.
+func optionalID(id *uuid.UUID) string {
+	if id == nil {
+		return ""
+	}
+	return id.String()
 }
 
 // caller returns the authenticated user that requireAuth put in the request context.

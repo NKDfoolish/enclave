@@ -37,11 +37,13 @@ func (r *Repository) CreateToken(ctx context.Context, token domain.Token, hash [
 		Name:        token.Name,
 		TokenHash:   hash,
 		ExpiresAt:   token.ExpiresAt,
+		Kind:        string(token.Kind),
+		TaskID:      token.TaskID,
 	})
 	if err != nil {
 		return domain.Token{}, fmt.Errorf("insert mcp token: %w", err)
 	}
-	return domain.Token(row), nil
+	return toToken(db.ActiveTokenByHashRow(row)), nil
 }
 
 // ActiveTokens lists a member's live tokens in a workspace, newest first.
@@ -52,7 +54,7 @@ func (r *Repository) ActiveTokens(ctx context.Context, workspaceID, userID uuid.
 	}
 	tokens := make([]domain.Token, len(rows))
 	for i, row := range rows {
-		tokens[i] = domain.Token(row)
+		tokens[i] = toToken(db.ActiveTokenByHashRow(row))
 	}
 	return tokens, nil
 }
@@ -89,7 +91,15 @@ func (r *Repository) ActiveTokenByHash(ctx context.Context, hash []byte, now tim
 	if err != nil {
 		return domain.Token{}, fmt.Errorf("select mcp token by hash: %w", err)
 	}
-	return domain.Token(row), nil
+	return toToken(db.ActiveTokenByHashRow(row)), nil
+}
+
+// RevokeTaskTokens ends every token minted for an agent task.
+func (r *Repository) RevokeTaskTokens(ctx context.Context, workspaceID, taskID uuid.UUID, now time.Time) error {
+	if err := r.queries.RevokeTaskTokens(ctx, db.RevokeTaskTokensParams{WorkspaceID: workspaceID, TaskID: &taskID, RevokedAt: &now}); err != nil {
+		return fmt.Errorf("revoke task tokens: %w", err)
+	}
+	return nil
 }
 
 // TouchToken records that the token was used now; the query skips the write if it was used in
@@ -99,4 +109,19 @@ func (r *Repository) TouchToken(ctx context.Context, tokenID uuid.UUID, now time
 		return fmt.Errorf("touch mcp token: %w", err)
 	}
 	return nil
+}
+
+// toToken converts a token row (every token query returns the same columns) into a domain.Token.
+func toToken(row db.ActiveTokenByHashRow) domain.Token {
+	return domain.Token{
+		ID:          row.ID,
+		WorkspaceID: row.WorkspaceID,
+		UserID:      row.UserID,
+		Name:        row.Name,
+		CreatedAt:   row.CreatedAt,
+		ExpiresAt:   row.ExpiresAt,
+		LastUsedAt:  row.LastUsedAt,
+		Kind:        domain.TokenKind(row.Kind),
+		TaskID:      row.TaskID,
+	}
 }

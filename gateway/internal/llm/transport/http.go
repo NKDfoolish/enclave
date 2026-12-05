@@ -28,10 +28,12 @@ import (
 
 const WorkspaceHeader = "X-Enclave-Workspace-ID"
 
-// Headers that tell the caller which provider and provider model actually answered.
+// Headers that tell the caller which provider and provider model actually answered, and what
+// a non-streamed call cost (a streamed response has sent its headers before the cost is known).
 const (
 	providerHeader      = "X-Enclave-Provider"
 	providerModelHeader = "X-Enclave-Provider-Model"
+	costHeader          = "X-Enclave-Cost-Microusd"
 )
 
 type Handler struct {
@@ -124,6 +126,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		setProviderHeaders(w, out.route)
+		if out.usage != nil {
+			w.Header().Set(costHeader, strconv.FormatInt(out.route.Price.Cost(*out.usage), 10))
+		}
 		httpserver.WriteJSON(w, http.StatusOK, completion.message(out.text, out.finish, out.usage))
 		return
 	}

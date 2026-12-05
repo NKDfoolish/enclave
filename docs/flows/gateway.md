@@ -122,9 +122,14 @@ sequenceDiagram
     alt every route failed, rate limited, policy
         T-->>C: JSON error with its status (502, 429, 403...) — nothing had been sent
     else
-        T-->>C: 200 {choices: [{message, finish_reason}], usage} + X-Enclave-Provider headers
+        T-->>C: 200 {choices: [{message, finish_reason}], usage} + X-Enclave-Provider headers<br/>+ X-Enclave-Cost-Microusd (route price x usage)
     end
 ```
+
+`X-Enclave-Cost-Microusd` is what the call cost in millionths of a US dollar (0 for local
+models), the same value written to `llm_usage.cost_microusd`. The agent (Part 7) adds it to a
+task's budget; a streamed response cannot carry it, because headers are sent before the usage is
+known.
 
 ### 31. Fallback before output
 

@@ -22,6 +22,7 @@ object) is described in [docs/database.md](../database.md).
 | [chat.md](chat.md) | Conversations, asking a question, retrieval, access after the fact | 42–47 |
 | [inference.md](inference.md) | Self-hosted models: vLLM behind the gateway, switching, benchmark | 48–50 |
 | [mcp.md](mcp.md) | MCP server: personal tokens, connecting a client, the two tools, access ending | 51–55 |
+| [agent.md](agent.md) | Agent: tasks, a run's steps, approval, executing an action, resume, cancel, evaluation | 56–62 |
 
 ## Every flow
 
@@ -82,6 +83,13 @@ object) is described in [docs/database.md](../database.md).
 | 53 | [search_documents](mcp.md#53-search_documents) | MCP `tools/call` | `tools.go` `search`, `mcpaccess` `Search`, `rag/app/library.py` |
 | 54 | [get_document](mcp.md#54-get_document) | MCP `tools/call` | `tools.go` `getDocument`, `mcpaccess` `ReadDocument` |
 | 55 | [Access ends](mcp.md#55-access-ends) | revoke, policy off, removal, demotion, unshare | `mcpaccess` `Authenticate` |
+| 56 | [Start a task](agent.md#56-start-a-task) | `POST .../agent/tasks` | `agent/app/service.go` `StartTask` |
+| 57 | [A run executes](agent.md#57-a-run-executes) | background run in the agent service | `agent/src/agent/app/graph.py` |
+| 58 | [Approve, edit or reject the proposed action](agent.md#58-approve-edit-or-reject-the-proposed-action) | `POST .../agent/tasks/{task}/decision` | `Decide`, graph step `approval` |
+| 59 | [Execute the approved action](agent.md#59-execute-the-approved-action) | MCP tool `save_draft` | `ExecuteApprovedDraft`, `SaveText` |
+| 60 | [Resume after a crash or outage](agent.md#60-resume-after-a-crash-or-outage) | `POST .../agent/tasks/{task}/resume` | `ResumeTask`, `Runs.resume` |
+| 61 | [Cancel a task](agent.md#61-cancel-a-task) | `POST .../agent/tasks/{task}/cancel` | `CancelTask` |
+| 62 | [Agent evaluation](agent.md#62-agent-evaluation) | `make agent-eval` | `agent/eval/run.py` |
 
 ## Components
 

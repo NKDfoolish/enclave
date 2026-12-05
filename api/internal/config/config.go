@@ -22,6 +22,11 @@ type Config struct {
 	// RAGAddr is the RAG service gRPC address, e.g. "localhost:50051".
 	RAGAddr         string
 	RAGServiceToken string
+	// AgentURL is the agent service's internal HTTP address (Part 7). Empty turns the agent off:
+	// tasks can be created but not started.
+	AgentURL string
+	// AgentServiceToken authenticates the Core API to the agent service; required with AgentURL.
+	AgentServiceToken string
 	// EnableDebugRoutes exposes /v1/debug/* endpoints. Keep false outside local development.
 	EnableDebugRoutes bool
 	// DatabaseURL is the Postgres connection string.
@@ -54,6 +59,8 @@ func Load() (Config, error) {
 		ShutdownTimeout:   r.Duration("API_SHUTDOWN_TIMEOUT", 10*time.Second),
 		RAGServiceToken:   r.Required("RAG_SERVICE_TOKEN"),
 		RAGAddr:           r.String("RAG_GRPC_ADDR", "localhost:50051"),
+		AgentURL:          r.String("AGENT_URL", ""),
+		AgentServiceToken: r.String("AGENT_SERVICE_TOKEN", ""),
 		EnableDebugRoutes: r.Bool("API_ENABLE_DEBUG_ROUTES", false),
 		DatabaseURL:       r.Required("DATABASE_URL"),
 		RedisURL:          r.Required("REDIS_URL"),
@@ -77,6 +84,9 @@ func Load() (Config, error) {
 	}
 	if _, err := url.ParseRequestURI(cfg.ObjectStore.PublicEndpoint); cfg.ObjectStore.PublicEndpoint != "" && err != nil {
 		r.Fail(errors.New("OBJECTSTORE_PUBLIC_ENDPOINT must be an absolute URL"))
+	}
+	if cfg.AgentURL != "" && len(cfg.AgentServiceToken) < 16 {
+		r.Fail(errors.New("AGENT_SERVICE_TOKEN must be at least 16 characters when AGENT_URL is set"))
 	}
 	if cfg.MaxDocumentBytes <= 0 {
 		r.Fail(errors.New("API_MAX_DOCUMENT_BYTES must be positive"))

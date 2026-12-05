@@ -51,6 +51,10 @@ type Session struct {
 	UserID      string `json:"user_id"`
 	Role        string `json:"role"`
 	TokenID     string `json:"token_id"`
+	// Kind is "client" for a member's personal token, "agent" for a token minted for one agent
+	// task (TaskID).
+	Kind   string `json:"kind"`
+	TaskID string `json:"task_id,omitempty"`
 }
 
 // Passage is a search hit.
@@ -104,6 +108,21 @@ func (c *Client) Document(ctx context.Context, token, requestID, documentID stri
 	var document Document
 	err := c.call(ctx, token, requestID, http.MethodGet, path, nil, &document)
 	return document, err
+}
+
+// Draft is the document a save_draft call created, or found because it already existed.
+type Draft struct {
+	DocumentID string `json:"document_id"`
+	Replayed   bool   `json:"replayed"`
+}
+
+// SaveDraft saves an approved draft for an agent task. The Core API refuses it unless the
+// owner approved exactly this action with exactly this title and content.
+func (c *Client) SaveDraft(ctx context.Context, token, requestID, taskID, actionID, title, content string) (Draft, error) {
+	payload := map[string]string{"task_id": taskID, "action_id": actionID, "title": title, "content": content}
+	var draft Draft
+	err := c.call(ctx, token, requestID, http.MethodPost, "/v1/mcp/drafts", payload, &draft)
+	return draft, err
 }
 
 // call sends one request with the client's token and decodes a 2xx JSON response into out.

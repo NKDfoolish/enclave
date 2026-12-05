@@ -10,6 +10,7 @@ how they depend on each other, and the domain model they share. For the layering
 - [4. LLM Gateway](#4-llm-gateway)
 - [5. RAG service](#5-rag-service)
 - [5a. MCP server](#5a-mcp-server)
+- [5b. Agent service](#5b-agent-service)
 - [6. Domain model](#6-domain-model)
 - [7. Contracts between services](#7-contracts-between-services)
 
@@ -47,7 +48,7 @@ an adapter (e.g. RustFS → S3) touches only `infra` and `cmd`.
 
 ## 2. Core API
 
-`api/`. One process, five bounded contexts plus shared helpers. Wiring: `api/cmd/api/main.go`;
+`api/`. One process, six bounded contexts plus shared helpers. Wiring: `api/cmd/api/main.go`;
 every route: `api/cmd/api/routes.go`.
 
 ```mermaid
@@ -84,6 +85,11 @@ flowchart TB
         mcA["app.Service<br/>CreateToken, ListTokens, RevokeToken,<br/>Authenticate, Search, ReadDocument"]
         mcI["infra<br/>Postgres tokens · Library (gRPC)"]
     end
+    subgraph agentctx ["agent"]
+        agT["transport<br/>agent/tasks, decision,<br/>resume, cancel"]
+        agA["app.Service<br/>StartTask, GetTask, Decide,<br/>ResumeTask, CancelTask,<br/>ExecuteApprovedDraft"]
+        agI["infra<br/>Postgres tasks, approvals ·<br/>Runner (HTTP to agent service)"]
+    end
 
     bg["Background goroutines<br/>outbox.Worker · upload sweep ticker"]
     ragc["ragclient<br/>gRPC client + service token"]
@@ -95,6 +101,12 @@ flowchart TB
     mux --> auth
     auth --> wsT & docT & chT
     auth --> mcT
+    auth --> agT
+    agT --> agA --> agI
+    agA -->|"Memberships.MemberRole"| wsA
+    agA -->|"Tokens.CreateAgentToken,<br/>RevokeTaskTokens"| mcA
+    agA -->|"Documents.SaveText"| docA
+    mcA -->|"Drafts.ExecuteApprovedDraft<br/>(adapter in routes.go)"| agA
     mux -->|"/v1/mcp/* (own bearer check)"| mcT
     auth -->|"Authenticate"| idA
     idT --> idA --> idI
@@ -119,7 +131,13 @@ flowchart TB
 | `workspace` | workspaces, memberships, invitations, AI settings | — | roles, last admin, invitation lifecycle; **the** answer to "what is this caller's role here?" |
 | `document` | documents, stored files, index sync | `workspace` (role) | who may see or change a document; status machine; outbox jobs ([ADR 0003](adr/0003-document-storage.md)) |
 | `chat` | conversations, messages | `workspace` (role), `document` (readable now?), RAG (answers) | owner-only conversations, hiding answers whose sources became unreadable ([ADR 0005](adr/0005-rag-and-qa.md)) |
-| `mcpaccess` | MCP tokens | `workspace` (role, MCP policy), `document` (may this member read it?), RAG (search, document text) | owner-only tokens; token → member's *current* role on every call; policy checked on every call ([ADR 0008](adr/0008-mcp-server.md)) |
+| `mcpaccess` | MCP tokens (client and agent kinds) | `workspace` (role, MCP policy), `document` (may this member read it?), RAG (search, document text), `agent` (execute an approved draft) | owner-only tokens; token → member's *current* role on every call; policy checked on every call for client tokens; `save_draft` only for an agent token of the same task ([ADR 0008](adr/0008-mcp-server.md), [ADR 0009](adr/0009-agent.md)) |
+| `agent` | agent tasks, approvals | `workspace` (membership), `mcpaccess` (mint and revoke task tokens), `document` (`SaveText`), the agent service (runs) | owner-only tasks; approval bound to the inputs hash; idempotent execution by a derived document ID; cancelled tasks accept nothing ([ADR 0009](adr/0009-agent.md)) |
+
+`mcpaccess` and `agent` depend on each other in opposite directions (`agent` mints tokens;
+`mcpaccess` forwards `save_draft` to `agent`). Each declares the small interface it needs, and
+`routes.go` connects them (`newAgent`, `draftsAdapter`), so neither package imports the other's
+`app` and there is no import cycle.
 
 Contexts never read each other's tables. When `chat` needs to know whether a document is still
 readable it calls `document/app.Readable` through its own one-method interface `Documents`.
@@ -288,6 +306,52 @@ flowchart LR
 | `mcp/internal/tools` | The MCP server: tool definitions with JSON schemas from Go structs, the token verifier, mapping Core API errors to tool errors (`isError`) the model can read, one log line per call without arguments. Declares the `Core` interface it needs. |
 | `mcp/internal/coreapi` | HTTP client for `/v1/mcp/*`: one request per call, the caller's token, a size limit on responses, Core API error bodies turned into `APIError`. |
 
+The verifier puts the token's kind in `TokenInfo.Extra`; the streamable handler then picks one of
+two servers per request: client tokens get the two read-only tools, agent tokens also get
+`save_draft` (`NewAgentServer`).
+
+## 5b. Agent service
+
+`agent/` (Part 7, [ADR 0009](adr/0009-agent.md)). Python, same layering as `rag/`: `domain` (pure),
+`app` (graph and runs, with `Protocol`s for what they need), `infra` (adapters), `transport`
+(HTTP); `main.py` wires them.
+
+```mermaid
+flowchart LR
+    api["Core API<br/>agent context"]
+    subgraph agent ["agent/ (Python)"]
+        http["transport/http.py<br/>FastAPI, service token"]
+        runs["app/runs.py · Runs<br/>start, resume, cancel, view,<br/>background tasks"]
+        graph["app/graph.py<br/>LangGraph StateGraph<br/>plan → … → execute"]
+        dom["domain/<br/>actions (policy, args_hash),<br/>run (statuses, limits, errors)"]
+        cp["infra/checkpoints.py<br/>AsyncPostgresSaver"]
+        tools["infra/mcp_tools.py<br/>McpTools (MCP client)"]
+        gwc["infra/gateway.py<br/>Gateway (async openai)"]
+    end
+    mcp["MCP server"]
+    gw["LLM Gateway"]
+    pg[("Postgres<br/>agent_checkpoints")]
+
+    api --> http --> runs --> graph
+    graph --> dom
+    graph --> cp --> pg
+    graph -->|"DocumentTools"| tools --> mcp
+    graph -->|"ChatModel"| gwc --> gw
+```
+
+| Module | Purpose |
+|---|---|
+| `domain/actions.py` | The approval policy (`requires_approval`; unknown actions need approval) and `args_hash`, identical to Go's `ArgsHash`. |
+| `domain/run.py` | Run statuses, `Limits`, and the two error kinds: `RunFailedError` (ends the run) and `TransientError` (stops it, resumable). |
+| `app/graph.py` | The graph: state schema, the nine steps, limit accounting, conditional edges to END. Declares `DocumentTools` and `ChatModel`. The MCP token lives in `RunContext` (runtime context, never checkpointed). |
+| `app/prompts.py` | One narrow prompt per model step. |
+| `app/runs.py` | One background `asyncio.Task` per executing run; derives a run's status from its checkpoint and from what this process knows (executing, cancelled). |
+| `infra/mcp_tools.py` | MCP client over streamable HTTP with the task's token; maps 401/403 to `RunFailedError`, outages to `TransientError`. |
+| `infra/gateway.py` | Chat completions with the agent's gateway token; reads the cost header. |
+| `infra/checkpoints.py` | Connection pool with `search_path=agent_checkpoints`; runs the library's `setup()`. |
+| `transport/http.py` | `/runs` API for the Core API (`runner.go` is its client). |
+| `eval/` | Sample policies, fixed cases, and the end-to-end runner (`make agent-eval`). |
+
 ## 6. Domain model
 
 The concepts, independent of how they are stored (the tables are in
@@ -409,17 +473,22 @@ Invariants worth knowing:
   every document in its `sourceDocumentIDs` now.
 - A chunk belongs to exactly one embedding model's collection; chunks of two models are never mixed.
 - An MCP token works only while it is live, its owner is still a member, and the workspace allows
-  MCP clients; it carries no role of its own.
+  MCP clients; it carries no role of its own. An agent token belongs to one task, ignores the MCP
+  policy, and dies with the task's cancellation or after 30 minutes.
+- An agent task belongs to one member. Its proposed action runs only if an approval of exactly
+  its inputs exists; one approved action creates at most one document.
 
 ## 7. Contracts between services
 
 | From → to | Contract | Defined in |
 |---|---|---|
 | Browser → Core API | REST + JSON, cookies, SSE for answers | [README endpoint table](../README.md#core-api-endpoints), [conventions](conventions.md#http-api) |
-| MCP client → MCP server | MCP over streamable HTTP at `/mcp`, `Authorization: Bearer enc_mcp_...`; tools `search_documents`, `get_document` | [ADR 0008](adr/0008-mcp-server.md), [mcp/README.md](../mcp/README.md) |
-| MCP server → Core API | REST + JSON `/v1/mcp/session`, `/v1/mcp/search`, `/v1/mcp/documents/{id}` with the member's token | [MCP flows](flows/mcp.md) |
+| MCP client → MCP server | MCP over streamable HTTP at `/mcp`, `Authorization: Bearer enc_mcp_...`; tools `search_documents`, `get_document` (+ `save_draft` for agent tokens) | [ADR 0008](adr/0008-mcp-server.md), [mcp/README.md](../mcp/README.md) |
+| MCP server → Core API | REST + JSON `/v1/mcp/session`, `/v1/mcp/search`, `/v1/mcp/documents/{id}`, `/v1/mcp/drafts` with the member's token | [MCP flows](flows/mcp.md), [agent flows](flows/agent.md) |
+| Core API → agent service | REST + JSON `POST /runs`, `GET /runs/{task}`, `POST /runs/{task}/resume`, `POST /runs/{task}/cancel`; `Authorization: Bearer <AGENT_SERVICE_TOKEN>` | `agent/src/agent/transport/http.py`, `api/internal/agent/infra/runner.go` |
+| Agent service → MCP server | MCP over streamable HTTP with the task-scoped token | [agent flows](flows/agent.md) |
 | Core API → RAG server | gRPC `enclave.rag.v1.RagService` (`Ping`, `Answer` server stream, `Search`, `DocumentText`) | [`proto/enclave/rag/v1/rag.proto`](../proto/enclave/rag/v1/rag.proto) (`make proto`) |
-| RAG → Gateway | OpenAI-format HTTP: `/v1/chat/completions`, `/v1/embeddings`, `/v1/models`; headers `Authorization`, `X-Enclave-Workspace-ID`, `X-Request-ID` | [ADR 0004](adr/0004-llm-gateway.md), [gateway flows](flows/gateway.md) |
+| RAG, agent → Gateway | OpenAI-format HTTP: `/v1/chat/completions`, `/v1/embeddings`, `/v1/models`; headers `Authorization`, `X-Enclave-Workspace-ID`, `X-Request-ID`; non-streamed responses carry `X-Enclave-Cost-Microusd` | [ADR 0004](adr/0004-llm-gateway.md), [gateway flows](flows/gateway.md) |
 | Core API → ingestion worker | Redis Stream `rag:ingest`, one field `document_id` | [database.md › Redis](database.md#redis) |
 | Gateway → providers | OpenAI chat/embeddings wire format (Ollama, vLLM, NVIDIA); Anthropic Messages API via SDK | `gateway/internal/llm/infra/{openai,anthropic}` |
 | Services → Postgres | Shared schema, one writer per table | [database.md](database.md#who-owns-which-table) |

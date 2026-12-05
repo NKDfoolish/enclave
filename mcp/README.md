@@ -7,6 +7,10 @@ workspace's documents with a member's personal token, never beyond that member's
 |---|---|---|
 | `search_documents` | `query` (1–4000 chars), `limit` (1–20, default 8) | passages `{document_id, title, page, section, text, score}`, best first |
 | `get_document` | `document_id`, `max_chars` (1–200000, default 50000) | `{document_id, title, sections: [{page, heading, text}], truncated}` |
+| `save_draft` (agent tokens only) | `task_id`, `action_id`, `title`, `content` | `{document_id, replayed}`; refused unless the task's owner approved exactly these inputs ([ADR 0009](../docs/adr/0009-agent.md)) |
+
+Personal tokens see the first two tools. Tokens the Core API mints for an agent task (Part 7)
+also see `save_draft`; the server picks the tool list per request from the token's kind.
 
 The server holds no data and no credentials: it forwards each call, with the client's own token,
 to the Core API, which checks the token, the member's current role and the workspace's policy on

@@ -26,9 +26,24 @@ const (
 	DefaultTokenTTL = 30 * 24 * time.Hour
 	// MaxTokenTTL bounds how long a leaked token can be used.
 	MaxTokenTTL = 90 * 24 * time.Hour
-	// MaxActiveTokens bounds how many live tokens one member holds in one workspace.
+	// MaxActiveTokens bounds how many live client tokens one member holds in one workspace.
 	MaxActiveTokens = 5
-	maxNameLength   = 100
+	// AgentTokenTTL is the lifetime of a token minted for one agent run. The Core API mints a
+	// new one on every start and resume, so a run never holds a long-lived credential.
+	AgentTokenTTL = 30 * time.Minute
+	maxNameLength = 100
+)
+
+// TokenKind says who holds a token.
+type TokenKind string
+
+const (
+	// KindClient is a member's own MCP client (Claude Desktop, an IDE); it needs the
+	// workspace's mcp_clients_allowed switch.
+	KindClient TokenKind = "client"
+	// KindAgent is minted by the Core API for one agent task. The agent's model calls go through
+	// the LLM Gateway and its provider policy, so the external-client switch does not apply.
+	KindAgent TokenKind = "agent"
 )
 
 // Token is an MCP access token without its secret; only the secret's hash is stored.
@@ -41,6 +56,9 @@ type Token struct {
 	CreatedAt  time.Time
 	ExpiresAt  time.Time
 	LastUsedAt *time.Time
+	Kind       TokenKind
+	// TaskID is the agent task an agent token was minted for; nil for client tokens.
+	TaskID *uuid.UUID
 }
 
 // Session is who is calling through an MCP token, resolved fresh on every request.
@@ -49,7 +67,9 @@ type Session struct {
 	WorkspaceID uuid.UUID
 	UserID      uuid.UUID
 	// Role is the member's role now, not when the token was created.
-	Role workspacedomain.Role
+	Role   workspacedomain.Role
+	Kind   TokenKind
+	TaskID *uuid.UUID
 }
 
 // Passage is a search hit: a piece of a document the caller may read.
@@ -89,6 +109,8 @@ var (
 	ErrMCPNotAllowed = errors.New("this workspace does not allow MCP clients")
 	// ErrTooManyTokens is returned when the member already holds MaxActiveTokens live tokens.
 	ErrTooManyTokens = errors.New("too many active tokens; revoke one first")
+	// ErrAgentOnly is returned when a tool meant for one agent task is called with another token.
+	ErrAgentOnly = errors.New("only the agent run of this task may call this tool")
 	// ErrToolUnavailable is returned when the RAG service cannot serve a tool call.
 	ErrToolUnavailable = errors.New("document tools are unavailable, try again later")
 )

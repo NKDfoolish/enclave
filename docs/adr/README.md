@@ -14,5 +14,6 @@ A decision is never edited away: a new ADR supersedes it and both stay.
 | [0006](0006-sqlc-for-data-access.md) | Hand-written SQL with sqlc-generated typed Go code instead of an ORM | accepted | 2026-11-29 |
 | [0007](0007-self-hosted-inference.md) | Self-hosted chat and embedding models with vLLM on a rented GPU, behind the gateway as single-route aliases | accepted | 2026-12-05 |
 | [0008](0008-mcp-server.md) | MCP server as a separate Go service holding no permissions; personal tokens per member and workspace; admin opt-in; two read-only tools | accepted | 2026-12-05 |
+| [0009](0009-agent.md) | Approval-gated agent: LangGraph in Python for runs and checkpoints, Core API for tasks and approvals bound to an inputs hash; MCP with task-scoped tokens; idempotent writes | accepted | 2026-12-05 |
 
 New ADR: copy the shape of the latest one, take the next number, add a row here.

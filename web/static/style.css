@@ -108,3 +108,10 @@ button.link { background: none; border: none; padding: 2px 0; color: inherit; te
 button.link.active { font-weight: 600; }
 label.grow { flex: 1; }
 @media (max-width: 640px) { .chat { grid-template-columns: 1fr; } .message { max-width: 100%; } }
+
+/* Agent tasks */
+textarea { font: inherit; padding: 8px; border: 1px solid var(--border); border-radius: 6px; resize: vertical; }
+.steps { margin: 0 0 12px; padding-left: 20px; font-size: 13px; }
+.prewrap { white-space: pre-wrap; }
+.error-text { color: var(--danger); }
+div.inline { display: flex; gap: 10px; flex-wrap: wrap; }

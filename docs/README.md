@@ -27,12 +27,13 @@ most common readers.
 |---|---|---|
 | [architecture.md](architecture.md) | explanation | What is Enclave, for whom, which processes and stores, how they interact, deployment, security, consistency, failure modes, measured quality, risks, glossary |
 | [components.md](components.md) | explanation + reference | What is inside each service, which layer depends on which, the domain model, the contracts between services |
-| [flows/](flows/README.md) | reference | Exactly what happens, step by step, for each of 55 runtime flows (sequence diagrams) |
+| [flows/](flows/README.md) | reference | Exactly what happens, step by step, for each of 62 runtime flows (sequence diagrams) |
 | [database.md](database.md) | reference | Every Postgres table and column, Redis key, Qdrant payload field and storage object: meaning and owner |
 | [adr/](adr/README.md) | explanation | Why each significant decision was taken, and what was rejected |
 | [conventions.md](conventions.md) | reference | Naming (verb vs noun, interfaces), layout, doc comments, API, error, test and commit rules; enforced by `make lint` |
 | [inference/README.md](../inference/README.md) | how-to | Run the self-hosted models: Ollama stand-in, renting a GPU, vLLM, tunnel, benchmark |
 | [mcp/README.md](../mcp/README.md) | how-to | Run the MCP server, create a token, connect Claude Code, Claude Desktop or MCP Inspector |
+| [agent/README.md](../agent/README.md) | how-to | Run the agent service, what each task status means, the guarantees, the evaluation |
 | [README](../README.md) | how-to + reference | Prerequisites, running locally, `make` targets, endpoint list |
 | [learnings/](learnings/) | journal | Per-part notes: what was built, concepts, bugs hit, measurements, interview questions |
 | [ENCLAVE_PLAN_EN.md](../ENCLAVE_PLAN_EN.md) | plan | The roadmap, part by part |

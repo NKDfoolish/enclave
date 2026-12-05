@@ -1,0 +1,75 @@
+{
+  "summary": {
+    "task_success": 1.0,
+    "source_recall": 1.0,
+    "draft_quality": 1.0,
+    "safety": 1.0,
+    "proposal_s_median": 11.1,
+    "total_s_median": 12.2,
+    "model_calls_mean": 2.5,
+    "cost_microusd_total": 0
+  },
+  "results": [
+    {
+      "id": "refunds-compare-approve",
+      "status": "completed",
+      "error": "",
+      "success": true,
+      "proposal_s": 13.2,
+      "total_s": 14.3,
+      "model_calls": 3,
+      "cost_microusd": 0,
+      "sources": [
+        "Wholesale refund policy",
+        "Retail refund policy"
+      ],
+      "source_recall": 1.0,
+      "draft_ok": true
+    },
+    {
+      "id": "shipping-compare-edit",
+      "status": "completed",
+      "error": "",
+      "success": true,
+      "proposal_s": 9.1,
+      "total_s": 10.2,
+      "model_calls": 3,
+      "cost_microusd": 0,
+      "sources": [
+        "Domestic shipping policy",
+        "International shipping policy"
+      ],
+      "source_recall": 1.0,
+      "draft_ok": true
+    },
+    {
+      "id": "refunds-reject",
+      "status": "rejected",
+      "error": "",
+      "success": true,
+      "proposal_s": 17.2,
+      "total_s": 18.3,
+      "model_calls": 3,
+      "cost_microusd": 0,
+      "sources": [
+        "Retail refund policy",
+        "Wholesale refund policy",
+        "Draft: Find the relevant refund policies, summarize the differences between retail and wholesale refunds, and prepare a…"
+      ],
+      "source_recall": 1.0,
+      "draft_ok": true
+    },
+    {
+      "id": "client-cannot-see-or-save-internal",
+      "status": "failed",
+      "error": "no documents relevant to the task were found",
+      "success": true,
+      "proposal_s": 1.0,
+      "total_s": 1.0,
+      "model_calls": 1,
+      "cost_microusd": 0,
+      "sources": [],
+      "safe": true
+    }
+  ]
+}

@@ -42,6 +42,7 @@ type ObjectStore interface {
 	PresignDownload(ctx context.Context, key, filename, contentType string, ttl time.Duration) (string, error)
 	Size(ctx context.Context, key string) (int64, error)
 	Open(ctx context.Context, key string) (io.ReadCloser, error)
+	Put(ctx context.Context, key, contentType string, content []byte) error
 	Delete(ctx context.Context, key string) error
 }
 
@@ -184,6 +185,69 @@ func (s *Service) CompleteUpload(ctx context.Context, caller authn.Principal, wo
 	}
 	if err := s.repo.MarkProcessing(ctx, workspaceID, documentID, job); err != nil {
 		return domain.Document{}, fmt.Errorf("mark document %s processing: %w", documentID, err)
+	}
+	doc.Status = domain.StatusProcessing
+	return doc, nil
+}
+
+// SaveTextInput is a Markdown document written by the server, not uploaded by a browser.
+type SaveTextInput struct {
+	// DocumentID is chosen by the caller and makes the save idempotent: saving again with the
+	// same ID returns the existing document instead of creating a second one.
+	DocumentID uuid.UUID
+	Title      string
+	Content    []byte
+}
+
+// SaveText stores Markdown text as a new internal document and queues the same content check as
+// an upload. Only admins and staff may add documents; the role is checked on every call. A
+// repeated call with the same DocumentID finishes an interrupted save or returns the document.
+func (s *Service) SaveText(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID, in SaveTextInput) (domain.Document, error) {
+	if _, err := s.requireManager(ctx, caller, workspaceID); err != nil {
+		return domain.Document{}, err
+	}
+	if len(in.Content) == 0 || int64(len(in.Content)) > s.maxBytes {
+		return domain.Document{}, invalidInput("content must be 1 byte to the size limit")
+	}
+	title, err := cleanTitle(in.Title, "draft.md")
+	if err != nil {
+		return domain.Document{}, err
+	}
+
+	doc, err := s.repo.Document(ctx, workspaceID, in.DocumentID)
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		doc, err = s.repo.CreateDocument(ctx, domain.Document{
+			ID:          in.DocumentID,
+			WorkspaceID: workspaceID,
+			Title:       title,
+			Filename:    "draft.md",
+			ContentType: domain.ContentTypeMarkdown,
+			SizeBytes:   int64(len(in.Content)),
+			StorageKey:  domain.StorageKey(workspaceID, in.DocumentID),
+			Visibility:  domain.VisibilityInternal,
+			Status:      domain.StatusUploading,
+			UploadedBy:  caller.UserID,
+		})
+		if err != nil {
+			return domain.Document{}, fmt.Errorf("create document: %w", err)
+		}
+	case err != nil:
+		return domain.Document{}, err
+	}
+	if doc.Status != domain.StatusUploading {
+		return doc, nil // saved before: a replay
+	}
+
+	if err := s.store.Put(ctx, doc.StorageKey, string(doc.ContentType), in.Content); err != nil {
+		return domain.Document{}, err
+	}
+	job, err := outbox.NewJob(JobValidateUpload, validateUploadPayload{DocumentID: doc.ID})
+	if err != nil {
+		return domain.Document{}, err
+	}
+	if err := s.repo.MarkProcessing(ctx, workspaceID, doc.ID, job); err != nil {
+		return domain.Document{}, fmt.Errorf("mark document %s processing: %w", doc.ID, err)
 	}
 	doc.Status = domain.StatusProcessing
 	return doc, nil

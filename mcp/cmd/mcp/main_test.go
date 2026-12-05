@@ -26,6 +26,7 @@ const (
 	clientToken  = "enc_mcp_client"
 	staffToken   = "enc_mcp_staff"
 	revokedToken = "enc_mcp_revoked"
+	agentToken   = "enc_mcp_agent"
 	internalDoc  = "11111111-1111-1111-1111-111111111111"
 )
 
@@ -45,14 +46,18 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	down := f.down
 	f.mu.Unlock()
 
-	role := map[string]string{clientToken: "client", staffToken: "staff"}[token]
+	role := map[string]string{clientToken: "client", staffToken: "staff", agentToken: "staff"}[token]
 	if role == "" {
 		httpserver.WriteError(w, r, http.StatusUnauthorized, "invalid_token", "invalid or expired token")
 		return
 	}
 	switch {
 	case r.URL.Path == "/v1/mcp/session":
-		httpserver.WriteJSON(w, http.StatusOK, coreapi.Session{WorkspaceID: "ws", UserID: token, Role: role})
+		kind := "client"
+		if token == agentToken {
+			kind = "agent"
+		}
+		httpserver.WriteJSON(w, http.StatusOK, coreapi.Session{WorkspaceID: "ws", UserID: token, Role: role, Kind: kind})
 	case down:
 		httpserver.WriteError(w, r, http.StatusBadGateway, "tool_unavailable", "document tools are unavailable")
 	case r.URL.Path == "/v1/mcp/search":
@@ -65,6 +70,14 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"passages": []coreapi.Passage{
 			{DocumentID: internalDoc, Title: "Refund policy", Page: 2, Text: "Refunds within 30 days.", Score: 0.81},
 		}})
+	case r.URL.Path == "/v1/mcp/drafts":
+		var body struct{ Content string }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Content != "approved text" {
+			httpserver.WriteError(w, r, http.StatusForbidden, "approval_required", "this action with these inputs has not been approved")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, coreapi.Draft{DocumentID: internalDoc})
 	case r.URL.Path == "/v1/mcp/documents/"+internalDoc:
 		if role == "client" {
 			httpserver.WriteError(w, r, http.StatusNotFound, "not_found", "not found")
@@ -150,6 +163,36 @@ func TestMCPServer(t *testing.T) {
 		}
 	})
 
+	t.Run("an agent token also sees save_draft, which needs an approval", func(t *testing.T) {
+		session, err := connect(t, endpoint, agentToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := session.ListTools(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Tools) != 3 {
+			t.Fatalf("agent sees %d tools, want 3", len(result.Tools))
+		}
+		call := func(content string) *mcp.CallToolResult {
+			t.Helper()
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "save_draft", Arguments: map[string]any{
+				"task_id": "t", "action_id": "a1", "title": "Reply", "content": content,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return res
+		}
+		if res := call("unapproved text"); !res.IsError || !strings.Contains(text(res), "not been approved") {
+			t.Fatalf("unapproved save = %+v", res)
+		}
+		if res := call("approved text"); res.IsError || !strings.Contains(text(res), internalDoc) {
+			t.Fatalf("approved save = %+v", res)
+		}
+	})
+
 	t.Run("search returns passages and forwards the client's own token", func(t *testing.T) {
 		session, err := connect(t, endpoint, clientToken)
 		if err != nil {
@@ -167,7 +210,7 @@ func TestMCPServer(t *testing.T) {
 		core.mu.Lock()
 		defer core.mu.Unlock()
 		for _, token := range core.tokens {
-			if token != clientToken && token != staffToken {
+			if token != clientToken && token != staffToken && token != agentToken {
 				t.Fatalf("core api received token %q; the server must forward the client's token only", token)
 			}
 		}

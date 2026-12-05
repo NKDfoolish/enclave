@@ -88,6 +88,47 @@
         </div>
       </div>
 
+      <div id="agent-panel">
+        <h3>Agent tasks</h3>
+        <p class="muted">
+          The agent searches and reads documents with your access, compares them and drafts a
+          response. Nothing is saved until you approve it, and you can edit the draft first.
+        </p>
+        <form id="agent-task-form" class="inline">
+          <label class="grow">Goal <input name="goal" maxlength="2000" required autocomplete="off"
+            placeholder="Find the relevant policies, summarize the differences, and prepare a response for review"></label>
+          <button type="submit">Start</button>
+        </form>
+        <div class="chat">
+          <aside><ul id="agent-task-list" class="list"></ul></aside>
+          <section id="agent-task" hidden>
+            <p><strong id="agent-goal"></strong></p>
+            <p>Status: <strong id="agent-status"></strong> · <span id="agent-usage" class="muted"></span></p>
+            <p id="agent-error" class="error-text" hidden></p>
+            <ol id="agent-steps" class="steps"></ol>
+            <p id="agent-sources" class="muted"></p>
+            <details id="agent-comparison-box" hidden>
+              <summary>How the documents differ</summary>
+              <p id="agent-comparison" class="prewrap"></p>
+            </details>
+            <form id="agent-approval" hidden>
+              <p id="agent-reason" class="muted"></p>
+              <label>Title <input name="title" maxlength="200" required></label>
+              <label>Draft <textarea name="content" rows="14" required></textarea></label>
+              <div class="inline">
+                <button type="submit">Approve and save</button>
+                <button id="agent-reject" type="button" class="danger">Reject</button>
+              </div>
+            </form>
+            <p id="agent-saved" hidden>Saved as an internal document; it appears under Documents once processed.</p>
+            <div class="inline">
+              <button id="agent-resume" type="button" hidden>Resume</button>
+              <button id="agent-cancel" type="button" class="danger" hidden>Cancel task</button>
+            </div>
+          </section>
+        </div>
+      </div>
+
       <div id="mcp-panel">
         <h3>MCP access tokens</h3>
         <p class="muted">

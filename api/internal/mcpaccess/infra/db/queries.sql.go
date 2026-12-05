@@ -13,7 +13,7 @@ import (
 )
 
 const activeTokenByHash = `-- name: ActiveTokenByHash :one
-SELECT id, workspace_id, user_id, name, created_at, expires_at, last_used_at
+SELECT id, workspace_id, user_id, name, created_at, expires_at, last_used_at, kind, task_id
 FROM mcp_tokens
 WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > $2
 `
@@ -31,6 +31,8 @@ type ActiveTokenByHashRow struct {
 	CreatedAt   time.Time
 	ExpiresAt   time.Time
 	LastUsedAt  *time.Time
+	Kind        string
+	TaskID      *uuid.UUID
 }
 
 // The token behind a presented secret, if it still works.
@@ -45,14 +47,17 @@ func (q *Queries) ActiveTokenByHash(ctx context.Context, arg ActiveTokenByHashPa
 		&i.CreatedAt,
 		&i.ExpiresAt,
 		&i.LastUsedAt,
+		&i.Kind,
+		&i.TaskID,
 	)
 	return i, err
 }
 
 const activeTokens = `-- name: ActiveTokens :many
-SELECT id, workspace_id, user_id, name, created_at, expires_at, last_used_at
+SELECT id, workspace_id, user_id, name, created_at, expires_at, last_used_at, kind, task_id
 FROM mcp_tokens
-WHERE workspace_id = $1 AND user_id = $2 AND revoked_at IS NULL AND expires_at > $3
+WHERE workspace_id = $1 AND user_id = $2 AND kind = 'client'
+  AND revoked_at IS NULL AND expires_at > $3
 ORDER BY created_at DESC
 `
 
@@ -70,9 +75,11 @@ type ActiveTokensRow struct {
 	CreatedAt   time.Time
 	ExpiresAt   time.Time
 	LastUsedAt  *time.Time
+	Kind        string
+	TaskID      *uuid.UUID
 }
 
-// Tokens that still work, newest first.
+// A member's live client tokens, newest first. Agent tokens are internal and never listed.
 func (q *Queries) ActiveTokens(ctx context.Context, arg ActiveTokensParams) ([]ActiveTokensRow, error) {
 	rows, err := q.db.Query(ctx, activeTokens, arg.WorkspaceID, arg.UserID, arg.ExpiresAt)
 	if err != nil {
@@ -90,6 +97,8 @@ func (q *Queries) ActiveTokens(ctx context.Context, arg ActiveTokensParams) ([]A
 			&i.CreatedAt,
 			&i.ExpiresAt,
 			&i.LastUsedAt,
+			&i.Kind,
+			&i.TaskID,
 		); err != nil {
 			return nil, err
 		}
@@ -103,7 +112,8 @@ func (q *Queries) ActiveTokens(ctx context.Context, arg ActiveTokensParams) ([]A
 
 const countActiveTokens = `-- name: CountActiveTokens :one
 SELECT count(*) FROM mcp_tokens
-WHERE workspace_id = $1 AND user_id = $2 AND revoked_at IS NULL AND expires_at > $3
+WHERE workspace_id = $1 AND user_id = $2 AND kind = 'client'
+  AND revoked_at IS NULL AND expires_at > $3
 `
 
 type CountActiveTokensParams struct {
@@ -121,9 +131,9 @@ func (q *Queries) CountActiveTokens(ctx context.Context, arg CountActiveTokensPa
 
 const createToken = `-- name: CreateToken :one
 
-INSERT INTO mcp_tokens (workspace_id, user_id, name, token_hash, expires_at)
-VALUES ($1, $2, $3, $4, $5)
-RETURNING id, workspace_id, user_id, name, created_at, expires_at, last_used_at
+INSERT INTO mcp_tokens (workspace_id, user_id, name, token_hash, expires_at, kind, task_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING id, workspace_id, user_id, name, created_at, expires_at, last_used_at, kind, task_id
 `
 
 type CreateTokenParams struct {
@@ -132,6 +142,8 @@ type CreateTokenParams struct {
 	Name        string
 	TokenHash   []byte
 	ExpiresAt   time.Time
+	Kind        string
+	TaskID      *uuid.UUID
 }
 
 type CreateTokenRow struct {
@@ -142,9 +154,11 @@ type CreateTokenRow struct {
 	CreatedAt   time.Time
 	ExpiresAt   time.Time
 	LastUsedAt  *time.Time
+	Kind        string
+	TaskID      *uuid.UUID
 }
 
-// MCP tokens (Part 6). Every query on a member's tokens filters by workspace and user.
+// MCP tokens (Parts 6 and 7). Every query on a member's tokens filters by workspace and user.
 func (q *Queries) CreateToken(ctx context.Context, arg CreateTokenParams) (CreateTokenRow, error) {
 	row := q.db.QueryRow(ctx, createToken,
 		arg.WorkspaceID,
@@ -152,6 +166,8 @@ func (q *Queries) CreateToken(ctx context.Context, arg CreateTokenParams) (Creat
 		arg.Name,
 		arg.TokenHash,
 		arg.ExpiresAt,
+		arg.Kind,
+		arg.TaskID,
 	)
 	var i CreateTokenRow
 	err := row.Scan(
@@ -162,13 +178,32 @@ func (q *Queries) CreateToken(ctx context.Context, arg CreateTokenParams) (Creat
 		&i.CreatedAt,
 		&i.ExpiresAt,
 		&i.LastUsedAt,
+		&i.Kind,
+		&i.TaskID,
 	)
 	return i, err
 }
 
+const revokeTaskTokens = `-- name: RevokeTaskTokens :exec
+UPDATE mcp_tokens SET revoked_at = $3
+WHERE workspace_id = $1 AND task_id = $2 AND revoked_at IS NULL
+`
+
+type RevokeTaskTokensParams struct {
+	WorkspaceID uuid.UUID
+	TaskID      *uuid.UUID
+	RevokedAt   *time.Time
+}
+
+// Ends every token minted for a task (on cancel).
+func (q *Queries) RevokeTaskTokens(ctx context.Context, arg RevokeTaskTokensParams) error {
+	_, err := q.db.Exec(ctx, revokeTaskTokens, arg.WorkspaceID, arg.TaskID, arg.RevokedAt)
+	return err
+}
+
 const revokeToken = `-- name: RevokeToken :execrows
 UPDATE mcp_tokens SET revoked_at = $4
-WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND revoked_at IS NULL
+WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND kind = 'client' AND revoked_at IS NULL
 `
 
 type RevokeTokenParams struct {

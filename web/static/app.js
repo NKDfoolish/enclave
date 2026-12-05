@@ -1,4 +1,4 @@
-// Enclave web UI: login, workspaces, members, invitations, documents and questions.
+// Enclave web UI: login, workspaces, members, invitations, documents, questions and agent tasks.
 // Plain DOM APIs only. User data is always inserted with textContent, never innerHTML,
 // so names and emails cannot inject markup (XSS).
 
@@ -8,6 +8,7 @@ const $ = (id) => document.getElementById(id);
 let currentUser = null;
 let currentWorkspace = null;
 let currentConversation = null;
+let currentTask = null;
 let pendingInviteToken = readInviteToken();
 
 class ApiError extends Error {
@@ -255,6 +256,9 @@ async function openWorkspace(workspaceID) {
   await loadMCPTokens();
   currentConversation = null;
   await loadConversations();
+  currentTask = null;
+  $("agent-task").hidden = true;
+  await loadAgentTasks();
   showView("workspace-view");
 }
 
@@ -750,3 +754,148 @@ async function streamAnswer(path, question, onEvent) {
     }
   }
 }
+
+// --- Agent tasks --------------------------------------------------------------------------
+// A task runs in the agent service; this page polls GET .../agent/tasks/{id} while it works.
+// When the agent proposes saving a draft, the owner can edit it, then approve or reject. The
+// Core API binds the approval to exactly the title and content sent here.
+
+const finishedStatuses = ["completed", "rejected", "failed", "cancelled"];
+const statusLabels = {
+  not_started: "not started",
+  running: "working…",
+  waiting_approval: "waiting for your approval",
+  interrupted: "interrupted — resume to continue",
+  completed: "completed",
+  rejected: "rejected",
+  cancelled: "cancelled",
+  failed: "failed",
+  unavailable: "agent unavailable — try again later",
+};
+let agentPoll = null;
+let shownActionID = null;
+
+function agentPath(suffix = "") {
+  return `/v1/workspaces/${currentWorkspace.id}/agent/tasks${suffix}`;
+}
+
+async function loadAgentTasks() {
+  const { tasks } = await api("GET", agentPath());
+  const list = $("agent-task-list");
+  list.replaceChildren();
+  if (tasks.length === 0) {
+    list.append(element("li", "No tasks yet.", "muted"));
+  }
+  for (const task of tasks) {
+    const label = task.goal.length > 60 ? `${task.goal.slice(0, 60)}…` : task.goal;
+    const item = element("li");
+    const link = button(label, () => attempt(() => openTask(task.id)), "link");
+    link.classList.toggle("active", task.id === currentTask);
+    item.append(link);
+    list.append(item);
+  }
+}
+
+async function openTask(taskID) {
+  currentTask = taskID;
+  shownActionID = null;
+  await refreshTask();
+  await loadAgentTasks();
+}
+
+async function refreshTask() {
+  clearTimeout(agentPoll);
+  const taskID = currentTask;
+  const { task, run } = await api("GET", agentPath(`/${taskID}`));
+  if (taskID !== currentTask) {
+    return; // another task was opened meanwhile
+  }
+  renderTask(task, run);
+  if (run.status === "running") {
+    agentPoll = setTimeout(() => {
+      if (currentTask === taskID) {
+        attempt(refreshTask);
+      }
+    }, 1500);
+  }
+}
+
+function renderTask(task, run) {
+  $("agent-task").hidden = false;
+  $("agent-goal").textContent = task.goal;
+  $("agent-status").textContent = statusLabels[run.status] ?? run.status;
+  const usage = run.usage;
+  $("agent-usage").textContent =
+    `${usage.steps}/${usage.max_steps} steps · ${usage.model_calls}/${usage.max_model_calls} model calls · ` +
+    `$${(usage.cost_microusd / 1e6).toFixed(4)} of $${(usage.max_cost_microusd / 1e6).toFixed(2)}`;
+  $("agent-error").textContent = run.error ?? "";
+  $("agent-error").hidden = !run.error;
+
+  const steps = $("agent-steps");
+  steps.replaceChildren(...run.steps.map((s) => element("li", `${s.name}: ${s.detail}`)));
+  $("agent-sources").textContent = run.sources.length
+    ? `Sources: ${run.sources.map((s) => s.title).join(", ")}`
+    : "";
+  $("agent-comparison").textContent = run.comparison;
+  $("agent-comparison-box").hidden = !run.comparison;
+
+  const action = run.pending_action;
+  const form = $("agent-approval");
+  form.hidden = !action;
+  if (action && action.action_id !== shownActionID) {
+    shownActionID = action.action_id; // fill once, so polling never overwrites your edits
+    $("agent-reason").textContent = action.reason;
+    form.elements.title.value = action.args.title;
+    form.elements.content.value = action.args.content;
+  }
+  $("agent-saved").hidden = !run.document_id;
+  $("agent-resume").hidden = !["interrupted", "not_started"].includes(run.status);
+  $("agent-cancel").hidden = finishedStatuses.includes(run.status);
+}
+
+$("agent-task-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const goal = new FormData(event.target).get("goal");
+  attempt(async () => {
+    const created = await api("POST", agentPath(), { goal });
+    event.target.reset();
+    if (!created.started) {
+      notify("The task was saved, but the agent is unavailable. Resume it later.", true);
+    }
+    await openTask(created.task.id);
+  });
+});
+
+async function decide(decision) {
+  const form = $("agent-approval");
+  await attempt(async () => {
+    await api("POST", agentPath(`/${currentTask}/decision`), {
+      action_id: shownActionID,
+      decision,
+      title: form.elements.title.value,
+      content: form.elements.content.value,
+    });
+    form.hidden = true;
+    await refreshTask();
+  });
+}
+
+$("agent-approval").addEventListener("submit", (event) => {
+  event.preventDefault();
+  decide("approve");
+});
+$("agent-reject").addEventListener("click", () => decide("reject"));
+
+$("agent-resume").addEventListener("click", () =>
+  attempt(async () => {
+    await api("POST", agentPath(`/${currentTask}/resume`));
+    await refreshTask();
+  }),
+);
+
+$("agent-cancel").addEventListener("click", () =>
+  attempt(async () => {
+    await api("POST", agentPath(`/${currentTask}/cancel`));
+    await refreshTask();
+  }),
+);

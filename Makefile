@@ -25,9 +25,13 @@ API_JWT_SIGNING_KEY ?= ArYMsSrgfvqvccx//yPDW/ciJ8b8YtFUSFHXVUEtXRQ=
 API_ENABLE_DEBUG_ROUTES ?= true
 API_SECURE_COOKIES ?= false
 # DEVELOPMENT ONLY. Internal services authenticate to the LLM Gateway with these tokens;
-# the RAG service uses the "rag" one.
-GATEWAY_SERVICE_TOKENS ?= dev=enclave-dev-gateway-token,rag=enclave-dev-rag-gateway-token
+# the RAG service uses the "rag" one, the agent service the "agent" one.
+GATEWAY_SERVICE_TOKENS ?= dev=enclave-dev-gateway-token,rag=enclave-dev-rag-gateway-token,agent=enclave-dev-agent-gateway-token
 RAG_GATEWAY_TOKEN ?= enclave-dev-rag-gateway-token
+AGENT_GATEWAY_TOKEN ?= enclave-dev-agent-gateway-token
+# DEVELOPMENT ONLY. The Core API authenticates to the agent service with this token.
+AGENT_URL ?= http://localhost:8060
+AGENT_SERVICE_TOKEN ?= enclave-dev-agent-service-token
 QDRANT_URL ?= http://localhost:6333
 TEST_QDRANT_URL ?= $(QDRANT_URL)
 
@@ -81,7 +85,7 @@ test-db: ## Create the enclave_test database if missing and migrate it
 	$(GOOSE) -dir $(MIGRATIONS_DIR) postgres "$(TEST_DATABASE_URL)" up
 
 ##@ Code
-.PHONY: proto sqlc setup lint fmt test smoke bench-gateway run-api run-rag run-rag-worker run-gateway run-mcp rag-reindex rag-eval inference-bench
+.PHONY: proto sqlc setup lint fmt test smoke bench-gateway run-api run-rag run-rag-worker run-gateway run-mcp run-agent rag-reindex rag-eval agent-eval inference-bench
 proto: ## Lint protos and regenerate Go and Python code
 	buf lint
 	buf generate
@@ -92,6 +96,7 @@ sqlc: ## Regenerate the typed Go code for every infra/queries.sql (see sqlc.yaml
 setup: ## Install Python dependencies
 	cd rag && uv sync
 	cd inference && uv sync
+	cd agent && uv sync
 
 lint: ## Lint Go, Python and protos
 	buf lint
@@ -99,17 +104,20 @@ lint: ## Lint Go, Python and protos
 	go run ./scripts/doccheck api gateway mcp internal web scripts
 	cd rag && uv run ruff check . && uv run ruff format --check .
 	cd inference && uv run ruff check . && uv run ruff format --check .
-	python3 scripts/pydoccheck.py rag/src rag/eval inference/benchmark
+	cd agent && uv run ruff check . && uv run ruff format --check .
+	python3 scripts/pydoccheck.py rag/src rag/eval inference/benchmark agent/src agent/eval
 
 fmt: ## Format Go and Python code
 	gofmt -w api gateway mcp
 	cd rag && uv run ruff check --fix . && uv run ruff format .
 	cd inference && uv run ruff check --fix . && uv run ruff format .
+	cd agent && uv run ruff check --fix . && uv run ruff format .
 
 test: test-db ## Run Go and Python tests (Go integration tests use enclave_test)
 	go test -race ./...
 	cd rag && uv run pytest
 	cd inference && uv run pytest
+	cd agent && uv run pytest
 
 smoke: ## End-to-end check: Go API calls Python RAG over gRPC
 	./scripts/smoke.sh
@@ -125,6 +133,12 @@ rag-reindex: ## Queue every ready document for indexing again (after changing th
 
 rag-eval: ## Evaluate Q&A on the sample documents (api, gateway, rag, worker running; ARGS=--ragas)
 	cd rag && PYTHONPATH=src:gen:. uv run --group eval python -m eval.run $(ARGS)
+
+run-agent: ## Run the agent service (Part 7; needs mcp, api, gateway)
+	cd agent && PYTHONPATH=src uv run python -m agent.main
+
+agent-eval: ## Evaluate the agent end to end on sample tasks (all services running)
+	cd agent && PYTHONPATH=src:. uv run python -m eval.run $(ARGS)
 
 inference-bench: ## Benchmark a model server (vLLM, or Ollama as stand-in); see inference/README.md
 	cd inference && uv run python -m benchmark $(ARGS)

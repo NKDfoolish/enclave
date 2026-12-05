@@ -72,6 +72,21 @@ type Library interface {
 	DocumentText(ctx context.Context, req TextRequest) (domain.DocumentText, error)
 }
 
+// Drafts executes an approved save_draft (the agent context).
+type Drafts interface {
+	ExecuteApprovedDraft(ctx context.Context, in DraftInput) (documentID uuid.UUID, replayed bool, err error)
+}
+
+// DraftInput is a save_draft call from an agent run, already tied to its member and task.
+type DraftInput struct {
+	UserID      uuid.UUID
+	WorkspaceID uuid.UUID
+	TaskID      uuid.UUID
+	ActionID    string
+	Title       string
+	Content     string
+}
+
 // Repository stores tokens. Methods on a member's tokens take the workspace and the owner, so a
 // query can never touch another member's token.
 type Repository interface {
@@ -82,6 +97,8 @@ type Repository interface {
 	RevokeToken(ctx context.Context, workspaceID, userID, tokenID uuid.UUID, now time.Time) error
 	// ActiveTokenByHash returns domain.ErrNotFound for an unknown, expired or revoked token.
 	ActiveTokenByHash(ctx context.Context, hash []byte, now time.Time) (domain.Token, error)
+	// RevokeTaskTokens ends every token minted for an agent task.
+	RevokeTaskTokens(ctx context.Context, workspaceID, taskID uuid.UUID, now time.Time) error
 	// TouchToken records a use; it writes at most once a minute per token.
 	TouchToken(ctx context.Context, tokenID uuid.UUID, now time.Time) error
 }
@@ -92,6 +109,7 @@ type Service struct {
 	policies    Policies
 	documents   Documents
 	library     Library
+	drafts      Drafts
 	repo        Repository
 	now         func() time.Time
 }
@@ -106,6 +124,39 @@ func NewService(memberships Memberships, policies Policies, documents Documents,
 		repo:        repo,
 		now:         time.Now,
 	}
+}
+
+// SetDrafts connects the agent context, which is built after this one because it mints tokens
+// here. Until it is set, save_draft is refused.
+func (s *Service) SetDrafts(drafts Drafts) {
+	s.drafts = drafts
+}
+
+// SaveDraftInput is a save_draft tool call.
+type SaveDraftInput struct {
+	TaskID   uuid.UUID
+	ActionID string
+	Title    string
+	Content  string
+}
+
+// SaveDraft runs an approved save_draft for the agent. Only an agent token minted for this very
+// task may call it; client tokens (a member's own MCP client) never can, whatever their role.
+func (s *Service) SaveDraft(ctx context.Context, session domain.Session, in SaveDraftInput) (uuid.UUID, bool, error) {
+	if session.Kind != domain.KindAgent || session.TaskID == nil || *session.TaskID != in.TaskID {
+		return uuid.Nil, false, domain.ErrAgentOnly
+	}
+	if s.drafts == nil {
+		return uuid.Nil, false, domain.ErrToolUnavailable
+	}
+	return s.drafts.ExecuteApprovedDraft(ctx, DraftInput{
+		UserID:      session.UserID,
+		WorkspaceID: session.WorkspaceID,
+		TaskID:      in.TaskID,
+		ActionID:    in.ActionID,
+		Title:       in.Title,
+		Content:     in.Content,
+	})
 }
 
 // CreateTokenInput is what a member sends to create a token.
@@ -148,11 +199,44 @@ func (s *Service) CreateToken(ctx context.Context, caller authn.Principal, works
 		UserID:      caller.UserID,
 		Name:        name,
 		ExpiresAt:   now.Add(ttl),
+		Kind:        domain.KindClient,
 	}, securetoken.Hash(secret))
 	if err != nil {
 		return domain.Token{}, "", fmt.Errorf("create token: %w", err)
 	}
 	return token, secret, nil
+}
+
+// CreateAgentToken mints a short-lived token for one run of an agent task: the agent reads
+// documents through the MCP server with it, as the task's owner. It is called on every start and
+// resume, so it is also where the owner's membership is checked again after a pause.
+func (s *Service) CreateAgentToken(ctx context.Context, caller authn.Principal, workspaceID, taskID uuid.UUID) (string, error) {
+	if _, err := s.requireMember(ctx, caller, workspaceID); err != nil {
+		return "", err
+	}
+	random, _ := securetoken.New()
+	secret := domain.TokenPrefix + random
+	_, err := s.repo.CreateToken(ctx, domain.Token{
+		WorkspaceID: workspaceID,
+		UserID:      caller.UserID,
+		Name:        "agent task " + taskID.String(),
+		ExpiresAt:   s.now().Add(domain.AgentTokenTTL),
+		Kind:        domain.KindAgent,
+		TaskID:      &taskID,
+	}, securetoken.Hash(secret))
+	if err != nil {
+		return "", fmt.Errorf("create agent token: %w", err)
+	}
+	return secret, nil
+}
+
+// RevokeTaskTokens ends every token of an agent task, so a cancelled run cannot read or act
+// any more, even if it is still running somewhere.
+func (s *Service) RevokeTaskTokens(ctx context.Context, workspaceID, taskID uuid.UUID) error {
+	if err := s.repo.RevokeTaskTokens(ctx, workspaceID, taskID, s.now()); err != nil {
+		return fmt.Errorf("revoke tokens of task %s: %w", taskID, err)
+	}
+	return nil
 }
 
 // ListTokens returns the caller's live tokens in a workspace, newest first. Members only see
@@ -184,7 +268,8 @@ func (s *Service) RevokeToken(ctx context.Context, caller authn.Principal, works
 }
 
 // Authenticate resolves a presented secret to a session: the token must be live, its owner must
-// still be a member, and the workspace must allow MCP clients. Every MCP request calls it.
+// still be a member, and for a client token the workspace must allow MCP clients. Every MCP
+// request calls it.
 func (s *Service) Authenticate(ctx context.Context, secret string) (domain.Session, error) {
 	if !domain.HasTokenPrefix(secret) {
 		return domain.Session{}, domain.ErrInvalidToken
@@ -205,8 +290,10 @@ func (s *Service) Authenticate(ctx context.Context, secret string) (domain.Sessi
 	if err != nil {
 		return domain.Session{}, fmt.Errorf("load role in workspace %s: %w", token.WorkspaceID, err)
 	}
-	if err := s.requireAllowed(ctx, token.WorkspaceID); err != nil {
-		return domain.Session{}, err
+	if token.Kind == domain.KindClient {
+		if err := s.requireAllowed(ctx, token.WorkspaceID); err != nil {
+			return domain.Session{}, err
+		}
 	}
 	if err := s.repo.TouchToken(ctx, token.ID, now); err != nil {
 		return domain.Session{}, fmt.Errorf("touch token %s: %w", token.ID, err)
@@ -216,6 +303,8 @@ func (s *Service) Authenticate(ctx context.Context, secret string) (domain.Sessi
 		WorkspaceID: token.WorkspaceID,
 		UserID:      token.UserID,
 		Role:        role,
+		Kind:        token.Kind,
+		TaskID:      token.TaskID,
 	}, nil
 }
 
