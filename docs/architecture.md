@@ -412,6 +412,12 @@ One JSON error shape, `{"error": {"code", "message", "request_id"}}`, with stabl
 details stay in logs. JSON fields are `snake_case`. Domain errors are sentinel values mapped to HTTP
 status in one function per transport. [conventions.md](conventions.md).
 
+Between services the same failures travel as gRPC status codes (RAG → Core API) or HTTP statuses
+(gateway, Core API → MCP server). A rate limit keeps its wait at every hop: `429` + `Retry-After`
+over HTTP, `RESOURCE_EXHAUSTED` with a `google.rpc.RetryInfo` detail over gRPC, `retry_after_s` in
+a stream that has already started. Only the agent, which runs in the background, waits and
+retries by itself ([ADR 0010](adr/0010-rate-limit-errors.md), flow 63).
+
 ### 7.6 Security and privacy
 
 - Secrets only in environment variables; `.env` is git-ignored. Passwords hashed with argon2id;

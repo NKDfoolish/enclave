@@ -192,6 +192,9 @@ sequenceDiagram
     end
     loop each question, as the role it names
         E->>API: start a conversation, ask (flows 42, 44) — time to first delta and to done
+        opt 429 / event error rate_limited (back-to-back questions exceed the rate limit, flow 63)
+            E->>E: wait the longer of retry_after and 2, 5, 10, 20 s, then ask again (counted as asked_again)
+        end
         E->>E: score retrieval, citation, correctness, refusal on unanswerable,<br/>permission (a client must never see internal documents or facts)
     end
     opt --ragas

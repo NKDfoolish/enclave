@@ -85,7 +85,10 @@ scripts/k6/gateway.js             benchmark; scripts/bench-gateway.sh runs it
 - **Retryable vs non-retryable errors**: retry what another provider could do better (network,
   timeout, 429, 5xx, a provider's own 401/404); never retry what the request caused (400, 422).
 - **Token bucket**: capacity = burst, refill rate = sustained rate; `retry_after` comes out of
-  the same arithmetic.
+  the same arithmetic. It is the time until **one** more call is allowed, so a caller that needs
+  two (the RAG service embeds, then chats) may be limited again after waiting exactly that long.
+  Since ADR 0010 the wait reaches the member as `429` + `Retry-After` instead of a generic
+  "unavailable" (flow 63).
 - **Reasoning tokens**: billed as output, invisible in the answer. With `max_tokens: 250`,
   Mistral Large 4 spent all 250 on thinking and returned no text (`finish_reason: length`). A
   three-sentence answer cost 972 output tokens and took about 2 minutes.

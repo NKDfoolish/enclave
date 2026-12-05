@@ -256,7 +256,42 @@ cost; then the next check stops the run. Steps are counted per node, so a loop w
 Local models report cost 0. The gateway computes cost from each route's price in
 `gateway/catalog.json`, so the same limit works unchanged with NVIDIA or Anthropic routes.
 
-### 3.10 Where the MCP token lives: runtime context vs. config
+### 3.10 Retrying a step: `RetryPolicy`
+
+Three kinds of failure need three answers:
+
+| Failure | Error | What happens |
+|---|---|---|
+| Will not pass by waiting (access revoked, a limit reached, bad model output) | `RunFailedError` | `_guarded` turns it into status `failed` |
+| Passes in seconds (the gateway's per-workspace rate limit) | `RateLimitedError` | the step runs again by itself |
+| May pass, nobody knows when (a service down) | `TransientError` | the run stops as `interrupted`; the owner resumes |
+
+LangGraph retries a node when it is added with a `RetryPolicy`
+(`add_node(name, fn, retry_policy=...)`). On an error that matches `retry_on`, the runner
+sleeps `initial_interval × backoff_factor^attempt` (capped at `max_interval`, with random
+**jitter** so many runs do not retry in lockstep) and calls the node again, up to
+`max_attempts` in all. Enclave's `RATE_LIMIT_RETRY` retries only `RateLimitedError`, 4 attempts,
+about 2, 4 and 8 seconds apart; anything else is not retried.
+
+Why this is safe:
+
+- A node's output is applied to the state only when it **returns**. A failed attempt leaves
+  no half-written state and no double-counted steps or model calls.
+- Every step is a **read** (search, read, model calls) or **idempotent** (`save_draft` dedupes
+  on task and action ID, section 3.6), so running one twice changes nothing but time.
+- The attempts happen inside one superstep, before the checkpoint. If all fail, the error
+  leaves the graph and the run is `interrupted` at that step, exactly like an outage.
+
+The cost: a retried step repeats all of its calls. `search` runs three queries, so under a
+very tight limit it may need more than four attempts. Retrying each query separately inside
+the step would fix that, at the price of retry logic in the tools instead of one policy on
+the graph.
+
+Why the agent retries but the chat does not: a member waiting for a chat answer should be
+told to wait, not held on an open request; a background run has nobody waiting on a socket.
+([ADR 0010](../adr/0010-rate-limit-errors.md))
+
+### 3.11 Where the MCP token lives: runtime context vs. config
 
 LangGraph has three ways to pass data to nodes:
 
@@ -270,7 +305,7 @@ The token is a credential, and a fresh one is minted on every resume, so it goes
 The MCP client object holding it is built per invocation. A test asserts the token's bytes never
 appear in any checkpoint. This was found by reading LangGraph's source, not its docs.
 
-### 3.11 The LangGraph features not used, and when they matter
+### 3.12 The LangGraph features not used, and when they matter
 
 | Feature | What it is | When you would use it |
 |---|---|---|
@@ -278,7 +313,7 @@ appear in any checkpoint. This was found by reading LangGraph's source, not its 
 | Subgraphs | a compiled graph used as a node, with its own state | a reusable "research" sub-workflow |
 | Streaming (`astream`, modes `values`/`updates`/`messages`/`custom`) | progress events as the run executes | token-by-token UI instead of polling |
 | Store (`BaseStore`) | long-term memory across threads (namespaced key-value, optional vector search) | remember a member's preferences between tasks |
-| `RetryPolicy` / `CachePolicy` on nodes | automatic retry with backoff; node result caching | flaky tools; expensive deterministic steps |
+| `CachePolicy` on nodes (`RetryPolicy` is used, section 3.10) | node result caching | expensive deterministic steps |
 | Prebuilt `create_react_agent` / `ToolNode` | a tool-calling loop in one line | open-ended tasks where the model should choose tools |
 | LangGraph Platform | hosted runtime with queues, cron, a task API | if you do not want to run `Runs` yourself |
 

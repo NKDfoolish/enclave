@@ -68,7 +68,7 @@ or the gateway will refuse the agent's calls (401).
 |---|---|---|
 | working… | a step is running; the page refreshes every 1.5 s | Cancel |
 | waiting for your approval | the draft is shown, editable | Approve and save, Reject, Cancel |
-| interrupted | the agent restarted or a service was down mid-run; finished steps are kept | Resume, Cancel |
+| interrupted | the agent restarted, a service was down mid-run, or the workspace stayed over the gateway's rate limit after a step was retried for about 15 s; finished steps are kept | Resume, Cancel |
 | agent unavailable | the agent service is down; the task is kept | (Resume once it is back) |
 | completed / rejected / failed / cancelled | finished; `failed` shows the reason (a limit, revoked access, nothing relevant) | — |
 

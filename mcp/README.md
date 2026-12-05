@@ -100,6 +100,7 @@ curl -s localhost:8070/mcp -H "Authorization: Bearer $ENCLAVE_MCP_TOKEN" -H 'Acc
 | Member demoted to client | works, but only shared documents |
 | Document unshared | `get_document` → tool error "not found"; search no longer returns it |
 | RAG service or gateway down | tool error "the document service is unavailable, try again later" |
+| Workspace over the gateway's rate limit | tool error "the workspace rate limit was reached; try again in N seconds" (Core API `429` + `Retry-After`) |
 
 ## 5. Development
 

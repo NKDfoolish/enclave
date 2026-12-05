@@ -111,6 +111,9 @@ The response headers `X-Enclave-Provider` and `X-Enclave-Provider-Model` say who
 
 All `/v1` endpoints speak JSON. Requests with a body must send `Content-Type: application/json`.
 Errors look like `{"error": {"code": "...", "message": "...", "request_id": "..."}}`.
+`429 rate_limited` (the workspace asked the models too often) comes with a `Retry-After` header in
+seconds; a streamed answer that is cut short ends with `event: error` carrying the same code and
+`retry_after_s` ([ADR 0010](docs/adr/0010-rate-limit-errors.md)).
 
 | Method | Path | Who |
 |---|---|---|

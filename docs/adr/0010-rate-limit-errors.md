@@ -34,9 +34,9 @@ A rate limit is its own error at every hop, and carries the wait the gateway ask
 | Agent | `RateLimitedError(TransientError)` from the gateway (429) or an MCP tool error that says "rate limit" | LangGraph `RetryPolicy` on every step: up to 3 more attempts after about 2, 4 and 8 seconds; if the limit holds, the run is `interrupted` and resumable as before |
 
 The web UI shows the message where the answer would have been and puts the question back in
-the box. The Q&A evaluation asks again after a pause when it sees `answer_unavailable` (it
-predates this change and still covers real outages) and reports how many questions it had to
-ask again.
+the box. The Q&A evaluation asks again after a pause when it sees `rate_limited` (or
+`answer_unavailable`, which still covers real outages), waiting the longer of `Retry-After` and
+its own backoff, and reports how many questions it had to ask again.
 
 Alternatives considered:
 

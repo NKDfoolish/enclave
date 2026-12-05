@@ -188,7 +188,9 @@ def chunk_sections(sections: list[Section], max_chars: int = MAX_CHARS) -> list[
   `code` is stable for clients; `message` never contains internal details.
 - Status codes: `400` invalid input, `401` not authenticated, `403` authenticated but not allowed
   inside a workspace the caller belongs to, `404` for resources in a workspace the caller cannot
-  see (do not reveal that it exists), `409` conflicts, `502` downstream failure.
+  see (do not reveal that it exists), `409` conflicts, `429` rate limited (with `Retry-After`
+  in seconds, and a message that says how long to wait), `502` downstream failure, `503` a
+  dependency is temporarily unavailable.
 - Never log request bodies, query strings, passwords, tokens or document text.
 
 ## 9. Tests
