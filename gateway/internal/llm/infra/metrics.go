@@ -18,6 +18,7 @@ type Metrics struct {
 	fallbacks   *prometheus.CounterVec
 	rateLimited *prometheus.CounterVec
 	redactions  *prometheus.CounterVec
+	embedCache  *prometheus.CounterVec
 }
 
 // NewMetrics creates the gateway's series and registers them with registry.
@@ -57,8 +58,12 @@ func NewMetrics(registry prometheus.Registerer) *Metrics {
 			Name: "gateway_pii_redactions_total",
 			Help: "Personal identifiers replaced with placeholders before content went to an external provider.",
 		}, []string{"kind"}),
+		embedCache: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gateway_embedding_cache_inputs_total",
+			Help: "Embedding inputs by result: hit (answered from the cache) or miss (sent to the provider).",
+		}, []string{"result"}),
 	}
-	registry.MustRegister(m.calls, m.tokens, m.cost, m.duration, m.firstToken, m.fallbacks, m.rateLimited, m.redactions)
+	registry.MustRegister(m.calls, m.tokens, m.cost, m.duration, m.firstToken, m.fallbacks, m.rateLimited, m.redactions, m.embedCache)
 	return m
 }
 
@@ -88,4 +93,10 @@ func (m *Metrics) ObserveRateLimited(kind domain.ModelKind) {
 // ObserveRedactions counts identifiers replaced before an external call.
 func (m *Metrics) ObserveRedactions(kind domain.ModelKind, count int) {
 	m.redactions.WithLabelValues(string(kind)).Add(float64(count))
+}
+
+// ObserveEmbeddingCache counts embedding inputs answered from the cache and sent on.
+func (m *Metrics) ObserveEmbeddingCache(hits, misses int) {
+	m.embedCache.WithLabelValues("hit").Add(float64(hits))
+	m.embedCache.WithLabelValues("miss").Add(float64(misses))
 }

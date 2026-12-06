@@ -37,6 +37,8 @@ class Config:
     top_k: int
     min_score: float
     max_answer_tokens: int
+    # How long a finished first-question answer is reused, in seconds; 0 turns the cache off.
+    answer_cache_ttl_s: int
     objectstore_endpoint: str
     objectstore_bucket: str
     objectstore_access_key: str
@@ -79,6 +81,7 @@ def load() -> Config:
         top_k=number("RAG_TOP_K", "6", int),
         min_score=number("RAG_MIN_SCORE", "0.6", float),
         max_answer_tokens=number("RAG_MAX_ANSWER_TOKENS", "4000", int),
+        answer_cache_ttl_s=number("RAG_ANSWER_CACHE_TTL_S", "86400", int),
         objectstore_endpoint=required("OBJECTSTORE_ENDPOINT"),
         objectstore_bucket=os.environ.get("OBJECTSTORE_BUCKET", "enclave-documents"),
         objectstore_access_key=required("OBJECTSTORE_ACCESS_KEY"),
@@ -87,6 +90,8 @@ def load() -> Config:
     )
     if config.top_k < 1:
         errors.append("RAG_TOP_K must be at least 1")
+    if config.answer_cache_ttl_s < 0:
+        errors.append("RAG_ANSWER_CACHE_TTL_S must not be negative")
     if not 0 <= config.min_score < 1:
         errors.append("RAG_MIN_SCORE must be between 0 and 1")
     if errors:

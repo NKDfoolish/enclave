@@ -4,11 +4,13 @@ import logging
 import os
 import signal
 
+import redis
 from psycopg_pool import ConnectionPool
 
 from rag import config as settings
 from rag.app.answering import Answerer, Retriever
 from rag.app.library import Library
+from rag.infra.answer_cache import CachedAnswers
 from rag.infra.gateway import Gateway
 from rag.infra.parsing import parse_document
 from rag.infra.postgres import Documents
@@ -41,6 +43,9 @@ def main() -> None:
         guard_model=config.guard_model,
     )
     vectors = VectorStore(config.qdrant_url, config.embedding_model)
+    cache = None
+    if config.answer_cache_ttl_s > 0:
+        cache = CachedAnswers(redis.Redis.from_url(config.redis_url), config.answer_cache_ttl_s)
     documents = Documents(pool)
     answerer = Answerer(
         embedder=gateway,
@@ -50,6 +55,8 @@ def main() -> None:
         top_k=config.top_k,
         min_score=config.min_score,
         guard=gateway if config.guard_model else None,
+        cache=cache,
+        model=config.chat_model,
     )
     # The MCP tools (Part 6): the same retrieval rules, plus whole-document text from storage.
     library = Library(

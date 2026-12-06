@@ -8,7 +8,15 @@ from rag.app.answering import (
     Question,
     SourcesFound,
 )
-from rag.domain.answer import SYSTEM_PROMPT, Passage, Turn, cited_numbers, not_enough_information
+from rag.domain.answer import (
+    SYSTEM_PROMPT,
+    Passage,
+    Source,
+    Turn,
+    answer_cache_key,
+    cited_numbers,
+    not_enough_information,
+)
 from rag.domain.documents import GatewayError
 from rag.domain.safety import SUPPORTED, UNCHECKED, UNSUPPORTED, QuestionBlockedError
 
@@ -251,3 +259,88 @@ def test_groundedness_fails_open_and_is_skipped_without_citations():
     sut, guard, _ = guarded({}, chat=FakeChat(["I could not find it."]))
     assert list(sut.answer(question()))[-1] == AnswerDone([], UNCHECKED)
     assert "groundedness" not in [risk for risk, _ in guard.calls]
+
+
+class FakeCache:
+    def __init__(self):
+        self.answers: dict = {}
+
+    def cached_answer(self, key):
+        return self.answers.get(key)
+
+    def store_answer(self, key, answer):
+        self.answers[key] = answer
+
+
+def cached_answerer(chat=None, guard=None):
+    cache = FakeCache()
+    chat = chat or FakeChat(["Refunds take 14 days [1]."])
+    sut = Answerer(
+        FakeEmbedder(),
+        chat,
+        FakeSearch([passage("doc-a", 0.8)]),
+        FakeAccess({"doc-a": "Support policy"}),
+        top_k=3,
+        min_score=0.5,
+        guard=guard,
+        cache=cache,
+        model="chat-fast",
+    )
+    return sut, chat, cache
+
+
+def test_the_same_first_question_is_answered_from_the_cache():
+    sut, chat, _ = cached_answerer()
+    first = list(sut.answer(question("How long do refunds take?")))
+    chat.messages = None
+
+    again = list(sut.answer(question("  how long do REFUNDS take ")))
+
+    assert chat.messages is None, "the model is not called again"
+    assert again[1:] == [
+        AnswerText("Refunds take 14 days [1]."),
+        AnswerDone([1], UNCHECKED, from_cache=True),
+    ]
+    assert again[0] == first[0], "sources are still retrieved, and access re-checked, every time"
+
+
+def test_follow_ups_and_unsupported_answers_are_not_cached():
+    sut, _, cache = cached_answerer()
+    history = [Turn("user", "Hi"), Turn("assistant", "Hello")]
+    list(sut.answer(question(history=history)))
+    assert cache.answers == {}
+
+    sut, _, cache = cached_answerer(guard=FakeGuard({"groundedness": 0.9}))
+    assert list(sut.answer(question()))[-1].support == UNSUPPORTED
+    assert cache.answers == {}
+
+
+def test_a_broken_cache_still_answers():
+    class BrokenCache:
+        def cached_answer(self, key):
+            raise ConnectionError("redis down")
+
+        def store_answer(self, key, answer):
+            raise ConnectionError("redis down")
+
+    sut = Answerer(
+        FakeEmbedder(),
+        FakeChat(["Refunds take 14 days [1]."]),
+        FakeSearch([passage("doc-a", 0.8)]),
+        FakeAccess({"doc-a": "Support policy"}),
+        top_k=3,
+        min_score=0.5,
+        cache=BrokenCache(),
+    )
+    assert list(sut.answer(question()))[-1] == AnswerDone([1])
+
+
+def test_the_cache_key_changes_with_sources_model_and_workspace():
+    sources = [Source(1, "doc-a", "Policy", 2, "Refunds", "Refunds take 14 days.")]
+    edited = [Source(1, "doc-a", "Policy", 2, "Refunds", "Refunds take 30 days.")]
+    key = answer_cache_key("ws-1", "Refund days?", sources, "chat-fast")
+
+    assert key == answer_cache_key("ws-1", "refund   DAYS", sources, "chat-fast")
+    assert key != answer_cache_key("ws-1", "Refund days?", edited, "chat-fast")
+    assert key != answer_cache_key("ws-1", "Refund days?", sources, "chat-smart")
+    assert key != answer_cache_key("ws-2", "Refund days?", sources, "chat-fast")

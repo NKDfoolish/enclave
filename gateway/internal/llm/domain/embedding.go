@@ -1,8 +1,12 @@
 package domain
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"unicode/utf8"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -53,4 +57,18 @@ func (r EmbeddingRequest) Validate() error {
 type Embeddings struct {
 	Vectors     [][]float32
 	InputTokens int
+}
+
+// EmbeddingCacheKey identifies the vector one route returns for one provider input. It covers
+// everything the vector depends on (provider, provider model, input type, the exact text the
+// provider receives, prefixes and redaction included) and is scoped to the workspace, so a
+// cache hit never tells one tenant what another embedded. The text itself is hashed, never
+// stored in the key.
+func EmbeddingCacheKey(workspaceID uuid.UUID, route Route, inputType InputType, providerInput string) string {
+	hash := sha256.New()
+	for _, part := range []string{route.Provider.Name, route.Model, string(inputType), providerInput} {
+		hash.Write([]byte(part))
+		hash.Write([]byte{0}) // separator: "ab"+"c" and "a"+"bc" must not collide
+	}
+	return workspaceID.String() + ":" + hex.EncodeToString(hash.Sum(nil))
 }

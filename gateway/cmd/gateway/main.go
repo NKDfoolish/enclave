@@ -73,6 +73,11 @@ func run(logger *slog.Logger) error {
 
 	registry := telemetry.NewRegistry()
 	chatProviders, embedders := buildProviders(catalog.Providers, newProviderHTTPClients(), logger)
+	// Declared as the interface: a nil *infra.EmbeddingCache inside it would not compare to nil.
+	var embeddingCache app.EmbeddingCache
+	if cfg.EmbeddingCacheTTL > 0 {
+		embeddingCache = infra.NewEmbeddingCache(redisClient, cfg.EmbeddingCacheTTL)
+	}
 	service := app.NewService(app.Options{
 		Catalog:           catalog.Models,
 		ChatProviders:     chatProviders,
@@ -84,6 +89,7 @@ func run(logger *slog.Logger) error {
 		Logger:            logger,
 		FirstTokenTimeout: cfg.FirstTokenTimeout,
 		RequestTimeout:    cfg.RequestTimeout,
+		EmbeddingCache:    embeddingCache,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

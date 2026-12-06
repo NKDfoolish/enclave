@@ -210,6 +210,11 @@ OpenTelemetry GenAI conventions (`chat llama3.2:3b`, attributes `gen_ai.*` and `
 Providers inside Enclave get the trace headers; external ones get none
 (`telemetry.ExternalTransport`).
 
+Embedding cache ([ADR 0013](adr/0013-exact-match-caches.md)): `app` declares `EmbeddingCache`
+(`Vectors`, `Store`), implemented by `infra/embeddingcache.go` on Redis. `Embed` looks every
+input up by `domain.EmbeddingCacheKey`, sends only the misses to the provider and takes a
+rate-limit token only then ([flow 69](flows/operations.md#69-embedding-cache)).
+
 Guardrails ([ADR 0012](adr/0012-guardrails.md)): `domain/redact.go` replaces e-mail addresses,
 card, ID and phone numbers with placeholders; `app.Service` applies it to an external route's
 copy of a chat or embedding request when `Policy.RedactsFor(provider)` (the workspace's
@@ -307,7 +312,9 @@ Guardrails ([ADR 0012](adr/0012-guardrails.md)): `Answerer` takes an optional `R
 (`infra/gateway.py` `risk_probability`: one `guard-local` call, P(yes) from the top logprobs).
 `_check_question` raises `domain.safety.QuestionBlockedError`, which `grpc_server` turns into
 `INVALID_ARGUMENT` + `ErrorInfo{QUESTION_BLOCKED}`; `_support` adds `supported` / `unsupported` /
-`unchecked` to `AnswerDone`. `Indexer._chunks` sets `Chunk.suspected_injection` from
+`unchecked` to `AnswerDone`. A first question's answer is cached ([ADR 0013](adr/0013-exact-match-caches.md)):
+`Answerer` takes an optional `AnswerCache` (`infra/answer_cache.py` `CachedAnswers`, Redis), looked
+up by `domain.answer.answer_cache_key` after retrieval. `Indexer._chunks` sets `Chunk.suspected_injection` from
 `domain.injection.looks_like_injection`, and `VectorStore.search` excludes those points.
 
 ## 5a. MCP server

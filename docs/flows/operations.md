@@ -2,13 +2,16 @@
 
 Flows that cut across services: following one request through every process, metrics and
 alerts ([ADR 0011](../adr/0011-observability.md)); guardrails on questions, answers, documents
-and content sent outside ([ADR 0012](../adr/0012-guardrails.md)).
+and content sent outside ([ADR 0012](../adr/0012-guardrails.md)); exact-match caches of
+embeddings and answers ([ADR 0013](../adr/0013-exact-match-caches.md)).
 
 - [64. A question as one trace](#64-a-question-as-one-trace)
 - [65. Metrics scrape and alerts](#65-metrics-scrape-and-alerts)
 - [66. Question and answer safety checks](#66-question-and-answer-safety-checks)
 - [67. Flagging injected instructions at indexing](#67-flagging-injected-instructions-at-indexing)
 - [68. PII redaction before an external provider](#68-pii-redaction-before-an-external-provider)
+- [69. Embedding cache](#69-embedding-cache)
+- [70. Answer cache](#70-answer-cache)
 
 ## 64. A question as one trace
 
@@ -198,3 +201,74 @@ sequenceDiagram
 ```
 
 Embedding inputs go through the same step (`RedactInputs`) before an external embedding model.
+
+## 69. Embedding cache
+
+`gateway/internal/llm/app/service.go` (`Embed`, `cachedVectors`, `storeVectors`),
+`gateway/internal/llm/infra/embeddingcache.go`. Re-indexing a document whose chunks did not
+change, or embedding the same question again, costs no model call.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Caller (RAG server, worker)
+    participant GW as LLM Gateway
+    participant R as Redis
+    participant P as Embedding provider
+
+    C->>GW: POST /v1/embeddings {model, input: [a, b, c], input_type}
+    GW->>GW: validate, resolve the alias's single route, check the workspace policy
+    GW->>GW: provider inputs = redact (external + redact_pii) then add the route's prefix
+    GW->>GW: key per input = workspace : sha256(provider, model, input_type, provider input)
+    GW->>R: MGET gateway:embcache:{key a}, {key b}, {key c}
+    R-->>GW: vector a, nil, nil
+    alt every input cached
+        GW-->>C: 200 vectors (no rate limit taken, no provider call, no llm_usage row)
+    else some missing
+        GW->>R: rate limit (flow 36), only now
+        GW->>P: embed [b, c] (only the misses)
+        P-->>GW: vectors b, c, usage
+        GW->>GW: llm_usage row for the provider call
+        GW->>R: pipeline SET key b, key c EX ttl
+        GW-->>C: 200 vectors a, b, c in input order, usage = tokens actually embedded
+    end
+    Note over GW,R: Redis unreadable or a write fails → logged, every input goes to the provider.<br/>gateway_embedding_cache_inputs_total{result="hit"|"miss"}
+```
+
+## 70. Answer cache
+
+`rag/src/rag/app/answering.py` (`answer`), `rag/src/rag/domain/answer.py`
+(`answer_cache_key`), `rag/src/rag/infra/answer_cache.py`. The same first question over the
+same sources is answered once; repeats are replayed. Retrieval and the access re-check still run
+every time, so a cached answer is never shown to someone who cannot read its sources.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant API as Core API
+    participant RAG as RAG server
+    participant R as Redis
+    participant GW as LLM Gateway
+
+    API->>RAG: Answer {question, history: []}
+    RAG->>GW: safety check of the question (flow 66, never skipped)
+    RAG->>RAG: retrieve, access re-check (flow 45)
+    RAG-->>API: sources
+    RAG->>RAG: key = workspace : sha256(normalized question, every source<br/>[number, document, title, page, section, text], chat alias, prompt version)
+    RAG->>R: GET rag:answer:{key}
+    alt hit
+        R-->>RAG: {text, cited, support}
+        RAG-->>API: delta (the whole text), done {cited, support}
+        Note over RAG: no chat call, no groundedness call. rag_answer_cache_total{result="hit"}
+    else miss (or the question has history, or Redis is down)
+        RAG->>GW: stream the answer, check groundedness (flows 44, 66)
+        RAG-->>API: deltas, done {cited, support}
+        opt no history and support is not "unsupported"
+            RAG->>R: SET rag:answer:{key} JSON EX ttl
+        end
+    end
+```
+
+A document edit changes its chunks' text, which changes the key: nothing is invalidated, old
+entries expire. A follow-up question is never cached, because the conversation is part of the
+model's input.

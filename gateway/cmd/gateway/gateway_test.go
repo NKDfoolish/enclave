@@ -130,6 +130,7 @@ func newTestEnv(t *testing.T, burst int) *testEnv {
 		Logger:            logger,
 		FirstTokenTimeout: 2 * time.Second,
 		RequestTimeout:    10 * time.Second,
+		EmbeddingCache:    infra.NewEmbeddingCache(redisClient, time.Minute),
 	})
 	cfg := config.Config{ServiceTokens: map[string]string{serviceToken: "test"}}
 	server := httptest.NewServer(routes(cfg, logger, service, prometheus.NewRegistry()))
@@ -598,6 +599,74 @@ func TestPIIIsRedactedOnlyForExternalProviders(t *testing.T) {
 		env.sendJSON(t, request{path: "/v1/chat/completions", body: body, workspace: workspace, token: serviceToken})
 		if prompts["cloud"] != "Reply to an.nguyen@example.com, phone 0912 345 678." {
 			t.Fatalf("external provider got %q", prompts["cloud"])
+		}
+	})
+}
+
+func TestEmbeddingCache(t *testing.T) {
+	env := newTestEnv(t, 20)
+	// The provider answers one vector per input, [index, 1], and remembers what it was sent.
+	var mu sync.Mutex
+	var sent [][]string
+	env.local.set(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Input []string }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		sent = append(sent, body.Input)
+		mu.Unlock()
+		data := make([]string, len(body.Input))
+		for i := range body.Input {
+			data[i] = fmt.Sprintf(`{"index":%d,"embedding":[%d,1]}`, i, i)
+		}
+		_, _ = io.WriteString(w, `{"data":[`+strings.Join(data, ",")+`],"usage":{"prompt_tokens":3}}`)
+	})
+	embed := func(workspace uuid.UUID, inputs ...string) [][]any {
+		t.Helper()
+		status, _, body := env.sendJSON(t, request{path: "/v1/embeddings", body: map[string]any{"model": "embed", "input": inputs}, workspace: workspace, token: serviceToken})
+		if status != http.StatusOK {
+			t.Fatalf("status %d body %v", status, body)
+		}
+		var vectors [][]any
+		for _, item := range body["data"].([]any) {
+			vectors = append(vectors, item.(map[string]any)["embedding"].([]any))
+		}
+		return vectors
+	}
+	workspace := env.newWorkspace(t)
+
+	first := embed(workspace, "alpha", "beta")
+	again := embed(workspace, "alpha", "beta")
+	if len(sent) != 1 || again[0][0] != first[0][0] || again[1][0] != first[1][0] {
+		t.Fatalf("provider calls %v; first %v, again %v", sent, first, again)
+	}
+
+	t.Run("only the inputs not cached reach the provider, in order", func(t *testing.T) {
+		mixed := embed(workspace, "beta", "gamma")
+		if got := sent[len(sent)-1]; len(got) != 1 || got[0] != "gamma" {
+			t.Fatalf("provider got %v", got)
+		}
+		if mixed[0][0] != first[1][0] || mixed[1][0] != float64(0) {
+			t.Fatalf("vectors = %v", mixed)
+		}
+	})
+
+	t.Run("another workspace never gets this workspace's entries", func(t *testing.T) {
+		calls := len(sent)
+		embed(env.newWorkspace(t), "alpha")
+		if len(sent) != calls+1 {
+			t.Fatal("a cached vector crossed workspaces")
+		}
+	})
+
+	t.Run("a fully cached request does not use the rate limit", func(t *testing.T) {
+		limited := newTestEnv(t, 1)
+		limited.local.set(env.local.handler)
+		ws := limited.newWorkspace(t)
+		for i := range 3 {
+			status, _, body := limited.sendJSON(t, request{path: "/v1/embeddings", body: map[string]any{"model": "embed", "input": "delta"}, workspace: ws, token: serviceToken})
+			if status != http.StatusOK {
+				t.Fatalf("request %d: status %d body %v", i+1, status, body)
+			}
 		}
 	})
 }

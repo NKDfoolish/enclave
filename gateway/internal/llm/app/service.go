@@ -60,6 +60,13 @@ type UsageRecorder interface {
 	Record(ctx context.Context, record domain.UsageRecord) error
 }
 
+// EmbeddingCache keeps vectors by domain.EmbeddingCacheKey. Vectors returns one entry per key,
+// nil for a miss.
+type EmbeddingCache interface {
+	Vectors(ctx context.Context, keys []string) ([][]float32, error)
+	Store(ctx context.Context, keys []string, vectors [][]float32) error
+}
+
 // Metrics counts what the service does, for dashboards and alerts. Labels are aliases,
 // providers and outcomes, never workspaces or content.
 type Metrics interface {
@@ -68,6 +75,8 @@ type Metrics interface {
 	ObserveRateLimited(kind domain.ModelKind)
 	// ObserveRedactions counts personal identifiers replaced before an external call.
 	ObserveRedactions(kind domain.ModelKind, count int)
+	// ObserveEmbeddingCache counts embedding inputs answered from the cache and sent on.
+	ObserveEmbeddingCache(hits, misses int)
 }
 
 // ChatOutput receives the answer. Begin is called exactly once, before the first chunk, with
@@ -93,6 +102,8 @@ type Options struct {
 	FirstTokenTimeout time.Duration
 	// RequestTimeout bounds a whole request, fallbacks included.
 	RequestTimeout time.Duration
+	// EmbeddingCache may be nil: every input then goes to the provider.
+	EmbeddingCache EmbeddingCache
 }
 
 type Service struct {
@@ -106,6 +117,7 @@ type Service struct {
 	logger            *slog.Logger
 	firstTokenTimeout time.Duration
 	requestTimeout    time.Duration
+	embeddingCache    EmbeddingCache
 	now               func() time.Time
 }
 
@@ -126,6 +138,7 @@ func NewService(opts Options) *Service {
 		logger:            opts.Logger,
 		firstTokenTimeout: opts.FirstTokenTimeout,
 		requestTimeout:    opts.RequestTimeout,
+		embeddingCache:    opts.EmbeddingCache,
 		now:               time.Now,
 	}
 }
@@ -258,7 +271,8 @@ func (s *Service) chatAttempt(ctx context.Context, call domain.Call, alias domai
 	return true, nil
 }
 
-// Embed embeds req.Inputs through the alias's single route.
+// Embed embeds req.Inputs through the alias's single route. Inputs whose vector is cached are
+// answered from the cache; only the others reach the provider and count against the rate limit.
 func (s *Service) Embed(ctx context.Context, call domain.Call, req domain.EmbeddingRequest) (domain.Embeddings, domain.Route, error) {
 	if err := req.Validate(); err != nil {
 		return domain.Embeddings{}, domain.Route{}, err
@@ -271,34 +285,100 @@ func (s *Service) Embed(ctx context.Context, call domain.Call, req domain.Embedd
 	if err != nil {
 		return domain.Embeddings{}, domain.Route{}, err
 	}
+	route := routes[0] // embedding aliases have exactly one route (see domain.NewCatalog)
+	inputs := s.providerInputs(route, policy, req)
+
+	keys := make([]string, len(inputs))
+	for i, input := range inputs {
+		keys[i] = domain.EmbeddingCacheKey(call.WorkspaceID, route, req.InputType, input)
+	}
+	vectors := s.cachedVectors(ctx, keys)
+	var missing []int
+	for i, vector := range vectors {
+		if vector == nil {
+			missing = append(missing, i)
+		}
+	}
+	s.metrics.ObserveEmbeddingCache(len(inputs)-len(missing), len(missing))
+	if len(missing) == 0 {
+		return domain.Embeddings{Vectors: vectors}, route, nil
+	}
+
 	if err := s.takeRateLimit(ctx, call.WorkspaceID, domain.KindEmbedding); err != nil {
 		return domain.Embeddings{}, domain.Route{}, err
 	}
-
 	ctx, cancel := context.WithTimeout(ctx, s.requestTimeout)
 	defer cancel()
 
-	route := routes[0] // embedding aliases have exactly one route (see domain.NewCatalog)
+	missingInputs := make([]string, len(missing))
+	for j, i := range missing {
+		missingInputs[j] = inputs[i]
+	}
+	result, err := s.embedAttempt(ctx, call, alias, route, req, missingInputs)
+	if err != nil {
+		return domain.Embeddings{}, domain.Route{}, err
+	}
+	missingKeys := make([]string, len(missing))
+	for j, i := range missing {
+		vectors[i] = result.Vectors[j]
+		missingKeys[j] = keys[i]
+	}
+	s.storeVectors(ctx, missingKeys, result.Vectors)
+	return domain.Embeddings{Vectors: vectors, InputTokens: result.InputTokens}, route, nil
+}
+
+// providerInputs returns the texts the route's provider receives: redacted when the route is
+// external and the workspace asks for it, then with the route's input-type prefix.
+func (s *Service) providerInputs(route domain.Route, policy domain.Policy, req domain.EmbeddingRequest) []string {
+	inputs := req.Inputs
+	if policy.RedactsFor(route.Provider) {
+		var redactions int
+		inputs, redactions = domain.RedactInputs(req.Inputs)
+		s.metrics.ObserveRedactions(domain.KindEmbedding, redactions)
+	}
+	return route.PrefixInputs(inputs, req.InputType)
+}
+
+// cachedVectors returns the cached vector for each key, nil for a miss. Without a cache, or
+// when it cannot be read, everything is a miss: the cache only ever saves work.
+func (s *Service) cachedVectors(ctx context.Context, keys []string) [][]float32 {
+	if s.embeddingCache == nil {
+		return make([][]float32, len(keys))
+	}
+	vectors, err := s.embeddingCache.Vectors(ctx, keys)
+	if err != nil {
+		s.logger.WarnContext(ctx, "embedding cache unavailable", slog.Any("err", err))
+		return make([][]float32, len(keys))
+	}
+	return vectors
+}
+
+// storeVectors caches freshly computed vectors; a failure is logged and otherwise ignored.
+func (s *Service) storeVectors(ctx context.Context, keys []string, vectors [][]float32) {
+	if s.embeddingCache == nil {
+		return
+	}
+	if err := s.embeddingCache.Store(ctx, keys, vectors); err != nil {
+		s.logger.WarnContext(ctx, "store embedding cache", slog.Any("err", err))
+	}
+}
+
+// embedAttempt sends inputs, already in the provider's form, to route and records the usage.
+func (s *Service) embedAttempt(ctx context.Context, call domain.Call, alias domain.Alias, route domain.Route, req domain.EmbeddingRequest, inputs []string) (domain.Embeddings, error) {
 	ctx, span := startModelSpan(ctx, "embeddings", alias, route, 1)
 	defer span.End()
 	providerReq := req
-	providerReq.Inputs = req.Inputs
-	if policy.RedactsFor(route.Provider) {
-		var redactions int
-		providerReq.Inputs, redactions = domain.RedactInputs(req.Inputs)
-		s.metrics.ObserveRedactions(domain.KindEmbedding, redactions)
-	}
-	providerReq.Inputs = route.PrefixInputs(providerReq.Inputs, req.InputType)
+	providerReq.Inputs = inputs
 	started := s.now()
 	result, err := s.embedders[route.Provider.Name].Embed(ctx, route.Model, providerReq)
-	if err == nil && len(result.Vectors) != len(req.Inputs) {
-		err = fmt.Errorf("provider %s returned %d vectors for %d inputs", route.Provider.Name, len(result.Vectors), len(req.Inputs))
+	if err == nil && len(result.Vectors) != len(inputs) {
+		err = fmt.Errorf("provider %s returned %d vectors for %d inputs", route.Provider.Name, len(result.Vectors), len(inputs))
 	}
 
 	usage := domain.Usage{InputTokens: result.InputTokens}
 	estimated := false
 	if err == nil && usage.InputTokens == 0 { // answered without reporting usage
-		usage.InputTokens = domain.EstimateTokens(totalRunes(req.Inputs))
+		usage.InputTokens = domain.EstimateTokens(totalRunes(inputs))
 		estimated = true
 	}
 	s.record(ctx, span, domain.UsageRecord{
@@ -315,9 +395,9 @@ func (s *Service) Embed(ctx context.Context, call domain.Call, req domain.Embedd
 		Latency:      s.now().Sub(started),
 	})
 	if err != nil {
-		return domain.Embeddings{}, domain.Route{}, err
+		return domain.Embeddings{}, err
 	}
-	return result, route, nil
+	return result, nil
 }
 
 // allowedRoutes keeps the alias's routes whose provider is configured on this gateway and
@@ -438,3 +518,6 @@ func (noMetrics) ObserveRateLimited(domain.ModelKind) {}
 
 // ObserveRedactions does nothing.
 func (noMetrics) ObserveRedactions(domain.ModelKind, int) {}
+
+// ObserveEmbeddingCache does nothing.
+func (noMetrics) ObserveEmbeddingCache(int, int) {}

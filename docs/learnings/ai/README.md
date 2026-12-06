@@ -7,4 +7,5 @@ inside it, pitfalls, and questions to test yourself.
 
 | Page | Technique | Used for |
 |---|---|---|
+| [caching.md](caching.md) | Exact-match caches keyed by every input, content addressing, partial batch hits, semantic and prefix caching compared | embeddings in the gateway, first-question answers in the RAG service |
 | [guardrails.md](guardrails.md) | Safety classifiers (Granite Guardian), logprob thresholds, prompt injection, groundedness, PII redaction | refusing attacks, flagging poisoned documents, warning on unsupported answers, keeping personal data inside |

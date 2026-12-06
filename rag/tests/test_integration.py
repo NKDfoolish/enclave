@@ -9,7 +9,9 @@ import pytest
 import redis
 from psycopg_pool import ConnectionPool
 
+from rag.domain.answer import CachedAnswer
 from rag.domain.chunks import Chunk
+from rag.infra.answer_cache import PREFIX, CachedAnswers
 from rag.infra.postgres import Documents
 from rag.infra.queue import IngestQueue
 from rag.infra.vectors import VectorStore
@@ -243,3 +245,16 @@ def test_chunks_flagged_as_injection_are_never_searched(store):
 
     assert [p.chunk_index for p in found] == [0]
     assert store.count("doc-a") == 2, "flagged chunks stay stored"
+
+
+def test_cached_answers_round_trip_and_expire():
+    [url] = require_env("TEST_REDIS_URL")
+    client = redis.Redis.from_url(url)
+    cache = CachedAnswers(client, ttl_s=60)
+    key = f"ws-{uuid.uuid4().hex}:abc"
+
+    assert cache.cached_answer(key) is None
+    cache.store_answer(key, CachedAnswer("Mười bốn ngày [1].", [1], "supported"))
+
+    assert cache.cached_answer(key) == CachedAnswer("Mười bốn ngày [1].", [1], "supported")
+    assert 0 < client.ttl(PREFIX + key) <= 60

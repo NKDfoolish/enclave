@@ -20,9 +20,11 @@ from opentelemetry import trace
 
 from rag.domain.answer import (
     VISIBILITIES,
+    CachedAnswer,
     Passage,
     Source,
     Turn,
+    answer_cache_key,
     build_messages,
     cited_numbers,
     not_enough_information,
@@ -35,6 +37,7 @@ from rag.domain.safety import (
     GROUNDEDNESS,
     QUESTION_RISK_THRESHOLDS,
     UNCHECKED,
+    UNSUPPORTED,
     QuestionBlockedError,
     RiskVerdict,
     blocking_risk,
@@ -76,6 +79,16 @@ class RiskScorer(Protocol):
         self, risk: str, messages: list[dict], workspace_id: str, request_id: str = ""
     ) -> float:
         """Return the probability, from 0 to 1, that messages carry risk."""
+
+
+class AnswerCache(Protocol):
+    """Keeps finished answers by answer_cache_key."""
+
+    def cached_answer(self, key: str) -> CachedAnswer | None:
+        """Return the answer stored under key, or None."""
+
+    def store_answer(self, key: str, answer: CachedAnswer) -> None:
+        """Keep answer under key for a while."""
 
 
 class PassageSearch(Protocol):
@@ -187,6 +200,8 @@ class AnswerDone:
 
     cited: list[int]
     support: str = UNCHECKED
+    # True when the answer was replayed from the answer cache instead of generated.
+    from_cache: bool = False
 
 
 AnswerEvent = SourcesFound | AnswerText | AnswerDone
@@ -210,9 +225,14 @@ class Answerer:
         top_k: int,
         min_score: float,
         guard: RiskScorer | None = None,
+        cache: AnswerCache | None = None,
+        model: str = "",
     ):
+        # model is the chat alias, part of every answer cache key.
         self._chat = chat
         self._guard = guard
+        self._cache = cache
+        self._model = model
         self._retriever = Retriever(embedder, search, access, min_score)
         self._top_k = top_k
 
@@ -233,6 +253,18 @@ class Answerer:
             yield AnswerDone([])
             return
 
+        # Only a first question is cached: with history, the model's input includes the
+        # conversation, which is different every time.
+        key = None
+        if self._cache is not None and not question.history:
+            key = answer_cache_key(question.workspace_id, question.text, sources, self._model)
+            cached = self._cached_answer(key)
+            trace.get_current_span().set_attribute("enclave.answer_cached", cached is not None)
+            if cached is not None:
+                yield AnswerText(cached.text)
+                yield AnswerDone(cached.cited, cached.support, from_cache=True)
+                return
+
         history = question.history[-MAX_HISTORY_TURNS:]
         messages = build_messages(question.text, sources, history)
         answer = []
@@ -245,7 +277,12 @@ class Answerer:
             cited = cited_numbers("".join(answer), len(sources))
             span.set_attribute("enclave.sources", len(sources))
             span.set_attribute("enclave.cited", len(cited))
-        yield AnswerDone(cited, self._support(question, sources, "".join(answer), cited))
+        text = "".join(answer)
+        support = self._support(question, sources, text, cited)
+        if key is not None and support != UNSUPPORTED:
+            # An answer its sources do not support is not repeated: asking again gets a new one.
+            self._store_answer(key, CachedAnswer(text, cited, support))
+        yield AnswerDone(cited, support)
 
     def retrieve(self, question: Question) -> list[Source]:
         """Return the top passages the caller may read, numbered, most relevant first."""
@@ -255,6 +292,21 @@ class Answerer:
         )
         titles = {f.passage.document_id: f.title for f in found}
         return number_sources([f.passage for f in found], titles)
+
+    def _cached_answer(self, key: str) -> CachedAnswer | None:
+        """Return the cached answer for key, or None; a cache that cannot be read is a miss."""
+        try:
+            return self._cache.cached_answer(key)
+        except Exception as exc:  # the cache only saves work; never fail an answer over it
+            log.warning("answer cache unavailable: %s", exc)
+            return None
+
+    def _store_answer(self, key: str, answer: CachedAnswer) -> None:
+        """Cache answer under key; a failure is logged and otherwise ignored."""
+        try:
+            self._cache.store_answer(key, answer)
+        except Exception as exc:
+            log.warning("store answer cache: %s", exc)
 
     def _check_question(self, question: Question) -> None:
         """Raise QuestionBlockedError if the safety model finds the question too risky."""

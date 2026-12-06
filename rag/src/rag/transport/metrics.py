@@ -24,6 +24,11 @@ ANSWER_SUPPORT = Counter(
     "Answers by the safety model's groundedness verdict: supported, unsupported or unchecked.",
     ["support"],
 )
+ANSWER_CACHE = Counter(
+    "rag_answer_cache_total",
+    "Answers with sources by origin: hit (replayed from the answer cache) or miss (generated).",
+    ["result"],
+)
 SEARCHES = Counter(
     "rag_searches_total",
     "Searches for MCP tools, by outcome: ok, invalid, rate_limited, unavailable or not_allowed.",

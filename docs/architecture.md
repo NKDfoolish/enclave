@@ -419,6 +419,11 @@ alias to ordered routes, drops external providers the workspace has not allowed,
 the next route only before the first token reaches the caller. Embedding aliases never fall back:
 vectors of two models are not comparable. [ADR 0004](adr/0004-llm-gateway.md), [gateway flows](flows/gateway.md).
 
+Embeddings are cached in Redis per workspace, keyed by provider, model, input type and the exact
+text (flow 69); only the misses reach the provider. A first question's answer is cached by the
+RAG service after retrieval and the access re-check, keyed by the question and the exact sources
+([ADR 0013](adr/0013-exact-match-caches.md), flow 70).
+
 When a route is external and the workspace has `redact_pii` on (the default), the gateway
 replaces e-mail addresses, card, ID and phone numbers with placeholders in that route's copy of
 the request (flow 68). Being the one place every model call passes, it is where such a rule
@@ -507,6 +512,7 @@ What a user notices when one part is down, and what recovers by itself.
 | Ragas faithfulness / answer relevancy | 0.84 / 0.76 | same, `ARGS=--ragas` |
 | Self-hosted serving, Ollama stand-in (llama3.2:3b) | 1 request at a time: 41 output tok/s; 4 concurrent with `OLLAMA_NUM_PARALLEL=4`: 76 tok/s total, each request 27 tok/s | `make inference-bench`, [Part 5](learnings/part-5-inference.md#4-measurements) |
 | vLLM on a GPU | not measured yet (needs a rented GPU) | runbook in [inference/README.md](../inference/README.md) |
+| Caches (exact match) | 30 inputs embedded: 1120 ms cold, 9 ms cached; a repeated first question: 5.4 s → 0.3 s | [caching](learnings/ai/caching.md#4-measured) |
 | Gateway overhead per streamed request | p50 2.2 ms, p95 2.8 ms | `make bench-gateway`, [Part 3](learnings/part-3-llm-gateway.md#4-measurements) |
 | Integration tests | every repository function exercised against real Postgres | `make test` |
 | Agent eval (Part 7, local models) | 4/4 tasks succeed; source recall 100%; expected facts in every draft; client run safe; median 11 s to the proposal; 2.5 model calls per task | `make agent-eval`, [Part 7](learnings/part-7-agent.md#4-measurements) |

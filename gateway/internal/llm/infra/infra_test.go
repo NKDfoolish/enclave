@@ -155,3 +155,20 @@ func TestUsageRecorder(t *testing.T) {
 		t.Fatalf("row = %s %s %d %d %v %d %d", status, errorCode, input, output, estimated, latency, firstTokenMS)
 	}
 }
+
+func TestEmbeddingCacheRoundTrip(t *testing.T) {
+	cache := NewEmbeddingCache(testenv.Redis(t), time.Minute)
+	ctx := context.Background()
+	keys := []string{uuid.NewString() + ":a", uuid.NewString() + ":b"}
+
+	if err := cache.Store(ctx, keys[:1], [][]float32{{0.25, -1.5, 3}}); err != nil {
+		t.Fatal(err)
+	}
+	vectors, err := cache.Vectors(ctx, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vectors) != 2 || vectors[1] != nil || len(vectors[0]) != 3 || vectors[0][1] != -1.5 {
+		t.Fatalf("vectors = %v", vectors)
+	}
+}

@@ -88,6 +88,8 @@ class RagService(rag_pb2_grpc.RagServiceServicer):
                     outcome = "no_sources"
                 if isinstance(event, AnswerDone):
                     metrics.ANSWER_SUPPORT.labels(event.support).inc()
+                    if outcome != "no_sources":
+                        metrics.ANSWER_CACHE.labels("hit" if event.from_cache else "miss").inc()
                 yield _to_proto(event)
         except InvalidQuestionError as exc:
             outcome = "invalid"

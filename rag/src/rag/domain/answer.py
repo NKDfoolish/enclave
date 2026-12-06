@@ -1,5 +1,7 @@
 """Turning retrieved passages into a prompt, and reading citations back out of the answer."""
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass
 
@@ -137,3 +139,43 @@ def not_enough_information(question: str) -> str:
     if _VIETNAMESE.search(question):
         return "Tài liệu bạn được phép xem không có đủ thông tin để trả lời câu hỏi này."
     return "The documents you can access do not contain enough information to answer this."
+
+
+# Changes whenever the system prompt does, so answers written under an older prompt are not
+# served from the cache.
+PROMPT_VERSION = hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()[:12]
+
+
+@dataclass(frozen=True)
+class CachedAnswer:
+    """A finished answer kept for reuse: its text, cited source numbers and support verdict."""
+
+    text: str
+    cited: list[int]
+    support: str
+
+
+def normalized_question(question: str) -> str:
+    """Return the question case-folded, single-spaced and without trailing punctuation.
+
+    "Refund days?" and "refund  days" are then the same question.
+    """
+    return " ".join(question.casefold().split()).rstrip("?.!\u3002\uff1f ")
+
+
+def answer_cache_key(workspace_id: str, question: str, sources: list[Source], model: str) -> str:
+    """Return the key of the answer to question from exactly these sources with this model.
+
+    Everything the model's input depends on is in it: the normalized question, every source as
+    the model sees it (number, document, title, location, text), the model alias and the prompt
+    version. A changed document, a different retrieval or a new prompt is a different key, so a
+    cached answer is never stale; there is nothing to invalidate.
+    """
+    material = {
+        "question": normalized_question(question),
+        "sources": [[s.number, s.document_id, s.title, s.page, s.section, s.text] for s in sources],
+        "model": model,
+        "prompt": PROMPT_VERSION,
+    }
+    digest = hashlib.sha256(json.dumps(material, ensure_ascii=False).encode()).hexdigest()
+    return f"{workspace_id}:{digest}"
