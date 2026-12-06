@@ -15,14 +15,24 @@ import (
 const maxEventLine = 1 << 20
 
 // chatChunk is the part of an OpenAI-style streaming chunk the gateway reads. Providers add
-// their own fields (Ollama: system_fingerprint, NVIDIA: logprobs, reasoning models:
-// reasoning_content); they are ignored.
+// their own fields (Ollama: system_fingerprint, reasoning models: reasoning_content); they
+// are ignored.
 type chatChunk struct {
 	Choices []struct {
 		Delta struct {
 			Content string `json:"content"`
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
+		Logprobs     *struct {
+			Content []struct {
+				Token       string  `json:"token"`
+				Logprob     float64 `json:"logprob"`
+				TopLogprobs []struct {
+					Token   string  `json:"token"`
+					Logprob float64 `json:"logprob"`
+				} `json:"top_logprobs"`
+			} `json:"content"`
+		} `json:"logprobs"`
 	} `json:"choices"`
 	Usage *struct {
 		PromptTokens     int `json:"prompt_tokens"`
@@ -97,6 +107,15 @@ func (s *chatStream) parse(data string) (domain.Chunk, error) {
 	if len(event.Choices) > 0 {
 		choice := event.Choices[0]
 		chunk.Content = choice.Delta.Content
+		if choice.Logprobs != nil {
+			for _, token := range choice.Logprobs.Content {
+				logprob := domain.TokenLogprob{Token: token.Token, Logprob: token.Logprob}
+				for _, top := range token.TopLogprobs {
+					logprob.Top = append(logprob.Top, domain.TopLogprob{Token: top.Token, Logprob: top.Logprob})
+				}
+				chunk.Logprobs = append(chunk.Logprobs, logprob)
+			}
+		}
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
 			chunk.FinishReason = domain.FinishReason(*choice.FinishReason)
 			s.finished = true

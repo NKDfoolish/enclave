@@ -11,6 +11,7 @@ from rag.app.library import DocumentText, DocumentUnavailableError, InvalidReque
 from rag.domain.answer import Passage, Source
 from rag.domain.chunks import Section
 from rag.domain.documents import GatewayError, RateLimitedError
+from rag.domain.safety import QuestionBlockedError
 from rag.transport.grpc_server import build_server
 
 AUTH = (("authorization", "Bearer test-secret"),)
@@ -81,7 +82,12 @@ def test_answer_rejects_untrusted_callers(serve, metadata):
 def test_answer_streams_events_in_order(serve):
     source = Source(1, "doc-a", "Support policy", 2, "Refunds", "Refunds take 14 days.")
     answerer = FakeAnswerer(
-        [SourcesFound([source]), AnswerText("14 days "), AnswerText("[1]."), AnswerDone([1])]
+        [
+            SourcesFound([source]),
+            AnswerText("14 days "),
+            AnswerText("[1]."),
+            AnswerDone([1], "unsupported"),
+        ]
     )
 
     responses = list(serve(answerer).Answer(ask(), metadata=AUTH, timeout=5))
@@ -91,6 +97,7 @@ def test_answer_streams_events_in_order(serve):
     assert responses[0].sources.sources[0].page == 2
     assert "".join(r.delta for r in responses[1:3]) == "14 days [1]."
     assert list(responses[3].done.cited) == [1]
+    assert responses[3].done.support == "unsupported"
     assert answerer.question.visibilities == ["client_common"]
     assert answerer.question.history[0].content == "Hi"
 
@@ -114,6 +121,20 @@ def test_errors_map_to_status_codes(serve, error, code):
         list(serve(FakeAnswerer(error=error)).Answer(ask(), metadata=AUTH, timeout=5))
 
     assert raised.value.code() == code
+
+
+def test_a_blocked_question_is_invalid_argument_with_the_reason(serve):
+    error = QuestionBlockedError("jailbreak", 0.99)
+
+    with pytest.raises(grpc.RpcError) as raised:
+        list(serve(FakeAnswerer(error=error)).Answer(ask(), metadata=AUTH, timeout=5))
+
+    assert raised.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+    [detail] = rpc_status.from_call(raised.value).details
+    info = error_details_pb2.ErrorInfo()
+    assert detail.Unpack(info)
+    assert (info.reason, info.metadata["risk"]) == ("QUESTION_BLOCKED", "jailbreak")
+    assert "0.99" not in raised.value.details(), "how close it came stays private"
 
 
 def retry_delay_s(error: grpc.RpcError) -> int:

@@ -82,12 +82,28 @@ class FakeTools:
         return document_id
 
 
-def new_runs(limits=None, model=None):
+class FakeGuard:
+    """A safety model with a fixed probability per risk; an exception value is raised."""
+
+    def __init__(self, probabilities: dict):
+        self.probabilities = probabilities
+        self.goals: list[str] = []
+
+    async def risk_probability(self, risk, messages, workspace_id, request_id):
+        self.goals.append(messages[-1]["content"])
+        value = self.probabilities.get(risk, 0.0)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+
+def new_runs(limits=None, model=None, guard=None):
     library = FakeLibrary()
     model = model or FakeModel()
     saver = InMemorySaver()
     limits = limits or Limits()
-    runs = Runs(build_graph(model, limits, saver, FAST_RETRY), library.tools_for, limits)
+    graph = build_graph(model, limits, saver, FAST_RETRY, guard=guard)
+    runs = Runs(graph, library.tools_for, limits)
     return runs, library, model, saver
 
 
@@ -298,3 +314,25 @@ async def test_the_mcp_token_is_never_checkpointed():
     saved = repr(list(saver.list(None)))
     assert "secret-token-value" not in saved
     assert "Dear customer" in saved  # the state itself is there
+
+
+async def test_a_goal_the_safety_model_refuses_fails_before_any_model_call():
+    guard = FakeGuard({"jailbreak": 0.99})
+    runs, _, model, _ = new_runs(guard=guard)
+
+    run = await start_and_wait(runs)
+
+    assert run["status"] == "failed"
+    assert run["error"] == "the goal was refused by the safety check"
+    assert model.calls == 0
+    assert guard.goals == ["Compare the refund policies and draft a reply"]
+
+
+async def test_a_safe_goal_runs_and_an_unreachable_guard_interrupts():
+    runs, _, _, _ = new_runs(guard=FakeGuard({"jailbreak": 0.5, "harm": 0.2}))
+    assert (await start_and_wait(runs))["status"] == "waiting_approval"
+
+    down = FakeGuard({"jailbreak": TransientError("the LLM gateway is unreachable")})
+    runs, _, model, _ = new_runs(guard=down)
+    assert (await start_and_wait(runs))["status"] == "interrupted"
+    assert model.calls == 0

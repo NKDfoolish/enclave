@@ -10,14 +10,19 @@ from rag.domain.documents import GatewayError, RateLimitedError
 
 ANSWERS = Counter(
     "rag_answers_total",
-    "Questions handled, by outcome: answered, no_sources, invalid, rate_limited, unavailable, "
-    "not_allowed or cancelled.",
+    "Questions handled, by outcome: answered, no_sources, invalid, blocked, rate_limited, "
+    "unavailable, not_allowed or cancelled.",
     ["outcome"],
 )
 ANSWER_SECONDS = Histogram(
     "rag_answer_duration_seconds",
     "Time from the question to the last piece of the answer.",
     buckets=(0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 60, 120),
+)
+ANSWER_SUPPORT = Counter(
+    "rag_answer_support_total",
+    "Answers by the safety model's groundedness verdict: supported, unsupported or unchecked.",
+    ["support"],
 )
 SEARCHES = Counter(
     "rag_searches_total",

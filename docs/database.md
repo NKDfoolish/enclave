@@ -142,6 +142,7 @@ erDiagram
         uuid workspace_id PK,FK
         text_array external_providers
         boolean mcp_clients_allowed
+        boolean redact_pii
         uuid updated_by FK
     }
     mcp_tokens {
@@ -198,6 +199,7 @@ erDiagram
         jsonb citations
         boolean grounded
         uuid_array source_document_ids
+        text support
     }
 ```
 
@@ -350,10 +352,11 @@ Queries: `api/internal/workspace/infra/queries.sql`, `gateway/internal/llm/infra
 | `workspace_id` | uuid | no | | Primary key and FK → `workspaces`, cascade. One row per workspace at most. |
 | `external_providers` | text[] | no | `'{}'` | Provider names from the gateway catalog with `"external": true`, e.g. `{nvidia}`. Sorted, no duplicates. Local providers (Ollama) are always allowed and never listed. |
 | `mcp_clients_allowed` | boolean | no | `false` | Whether members may connect MCP clients (Part 6). An MCP client sends what it reads to its own model, outside the gateway, so this is an admin's data-sharing decision. Checked on every MCP call (flows 52–55); turning it off stops every token at its next call. A PUT without the field keeps the current value. |
+| `redact_pii` | boolean | no | `true` | Whether the gateway replaces e-mail addresses, card numbers (Luhn-checked), SSN/CCCD numbers and phone numbers with placeholders (`[EMAIL]`, ...) before content goes to an **external** provider (flow 68, added in 00011). Providers inside Enclave always get the original. A PUT without the field keeps the current value. The gateway reads it with `coalesce(..., true)`, so a workspace without a row redacts too. |
 | `updated_by` | uuid | yes | | FK → `users`: the admin who saved it last; NULL if that account is gone. |
 | `updated_at` | timestamptz | no | `now()` | |
 
-No row means the default: no external provider, no MCP clients. Saving is an upsert
+No row means the default: no external provider, no MCP clients, PII redacted. Saving is an upsert
 (`INSERT ... ON CONFLICT (workspace_id) DO UPDATE`).
 
 ### mcp_tokens
@@ -527,6 +530,7 @@ Questions and answers in a conversation, in order (flows 43–46).
 | `citations` | jsonb | no | `'[]'` | Sources the answer cites: `[{number, document_id, title, page, section, snippet}]`. `number` matches the `[1]` markers in the text. |
 | `grounded` | boolean | no | `false` | True when the answer cites at least one source; false for "not enough information". |
 | `source_document_ids` | uuid[] | yes | | Every document the answer's model context depended on: the retrieved sources plus the documents behind the history it was given (added in 00006). If the reader can no longer read any of them, the answer is hidden. An answer citing nothing stores `{}`. NULL on an answer marks one stored before this column existed; it is hidden for safety, since its context cannot be reconstructed. Questions store NULL and are never hidden. |
+| `support` | text | no | `''` | The safety model's verdict on an answer (flow 66, added in 00010): `supported` (its cited sources back it), `unsupported` (they do not; the UI warns), `unchecked` (nothing cited, no safety model, or it could not be reached). `''` for questions and for answers stored before the check existed. A CHECK constraint allows only these four values. |
 | `created_at` | timestamptz | no | `now()` | |
 
 Index: `conversation_messages_conversation_idx (conversation_id, id)` — load a conversation in order.
@@ -544,6 +548,8 @@ Index: `conversation_messages_conversation_idx (conversation_id, id)` — load a
 | `00007_mcp_access.sql` | `workspace_ai_settings.mcp_clients_allowed`, `mcp_tokens` |
 | `00008_agent.sql` | `agent_tasks`, `agent_approvals`, `mcp_tokens.kind` and `task_id`, schema `agent_checkpoints` |
 | `00009_outbox_trace_context.sql` | `outbox_jobs.trace_parent` |
+| `00010_answer_support.sql` | `conversation_messages.support` |
+| `00011_redact_pii.sql` | `workspace_ai_settings.redact_pii` |
 
 ---
 
@@ -581,6 +587,7 @@ Written only by the RAG worker (flow 39), searched by the RAG server (flow 45). 
 | `text` | no | The chunk text (≤ 1200 characters, 200 overlap), returned as the passage. |
 | `page` | no | PDF page number (1-based), 0 when not applicable. |
 | `heading` | no | Section heading from DOCX/Markdown, shown as the citation's section. |
+| `suspected_injection` | bool | `true` when the chunk text addresses an AI reader with instructions (`rag/domain/injection.py`, flow 67). Search excludes such points with `must_not`; they stay stored so a re-index is cheap and the count is visible. Points written before the field existed have none and still match. The bool index is created with a new collection; on an older one the filter works unindexed. |
 
 The payload copies are only a **pre-filter**: after every search, the RAG server re-checks the
 found documents in Postgres (`status = 'ready'`, visibility allowed) and drops the rest (flow 45).

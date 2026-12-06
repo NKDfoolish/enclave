@@ -2,6 +2,7 @@ package ragclient
 
 import (
 	"context"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -134,6 +135,34 @@ func TestRetryDelay(t *testing.T) {
 
 			if ok != tt.wantOK || delay != tt.wantDelay {
 				t.Fatalf("RetryDelay = %v, %v; want %v, %v", delay, ok, tt.wantDelay, tt.wantOK)
+			}
+		})
+	}
+}
+
+func TestIsQuestionBlocked(t *testing.T) {
+	withInfo := func(code codes.Code, reason, domain string) error {
+		st, err := status.New(code, "refused").WithDetails(&errdetails.ErrorInfo{Reason: reason, Domain: domain})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.Err()
+	}
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"refused by the safety check", withInfo(codes.InvalidArgument, "QUESTION_BLOCKED", "rag.enclave"), true},
+		{"plain invalid question", status.Error(codes.InvalidArgument, "question must be 1-4000 characters"), false},
+		{"another domain", withInfo(codes.InvalidArgument, "QUESTION_BLOCKED", "other"), false},
+		{"another code", withInfo(codes.Unavailable, "QUESTION_BLOCKED", "rag.enclave"), false},
+		{"not a status", errors.New("boom"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsQuestionBlocked(tt.err); got != tt.want {
+				t.Fatalf("IsQuestionBlocked = %v, want %v", got, tt.want)
 			}
 		})
 	}

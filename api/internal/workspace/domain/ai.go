@@ -36,8 +36,17 @@ type AISettings struct {
 	// the workspace with personal tokens. Off by default: a token is a credential that lives
 	// outside the browser, so an admin opts in.
 	MCPClientsAllowed bool
+	// RedactPII makes the gateway replace e-mail addresses, card, ID and phone numbers with
+	// placeholders before content goes to an external provider. On by default.
+	RedactPII bool
 	// UpdatedAt is zero while the workspace still uses the default (no external providers).
 	UpdatedAt time.Time
+}
+
+// DefaultAISettings is the policy of a workspace whose admin never changed it: local providers
+// only, no MCP clients, PII redacted should an external provider be allowed later.
+func DefaultAISettings() AISettings {
+	return AISettings{ExternalProviders: []ExternalProvider{}, RedactPII: true}
 }
 
 // CanManageAISettings reports whether the role may change AI settings: choosing where content may

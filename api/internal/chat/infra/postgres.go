@@ -120,6 +120,7 @@ func (r *Repository) Messages(ctx context.Context, conversationID uuid.UUID) ([]
 			Content:           row.Content,
 			SourceDocumentIDs: row.SourceDocumentIds,
 			Grounded:          row.Grounded,
+			Support:           row.Support,
 			CreatedAt:         row.CreatedAt,
 		}
 		// NULL sources: an answer saved before sources were recorded, so it cannot be checked.
@@ -153,6 +154,7 @@ func (r *Repository) AddMessage(ctx context.Context, conversationID uuid.UUID, m
 			Citations:         encoded,
 			Grounded:          message.Grounded,
 			SourceDocumentIds: message.SourceDocumentIDs,
+			Support:           message.Support,
 		})
 		if err != nil {
 			return fmt.Errorf("insert message: %w", err)

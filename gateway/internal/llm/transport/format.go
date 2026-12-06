@@ -52,9 +52,42 @@ type messageJSON struct {
 }
 
 type completionChoice struct {
-	Index        int         `json:"index"`
-	Message      messageJSON `json:"message"`
-	FinishReason string      `json:"finish_reason"`
+	Index        int           `json:"index"`
+	Message      messageJSON   `json:"message"`
+	FinishReason string        `json:"finish_reason"`
+	Logprobs     *logprobsJSON `json:"logprobs,omitempty"`
+}
+
+// logprobsJSON is OpenAI's "logprobs" object: one entry per generated token.
+type logprobsJSON struct {
+	Content []tokenLogprobJSON `json:"content"`
+}
+
+type tokenLogprobJSON struct {
+	Token       string           `json:"token"`
+	Logprob     float64          `json:"logprob"`
+	TopLogprobs []topLogprobJSON `json:"top_logprobs"`
+}
+
+type topLogprobJSON struct {
+	Token   string  `json:"token"`
+	Logprob float64 `json:"logprob"`
+}
+
+// newLogprobsJSON converts token log probabilities to OpenAI's shape, or nil when there are none.
+func newLogprobsJSON(tokens []domain.TokenLogprob) *logprobsJSON {
+	if len(tokens) == 0 {
+		return nil
+	}
+	out := &logprobsJSON{Content: make([]tokenLogprobJSON, len(tokens))}
+	for i, token := range tokens {
+		top := make([]topLogprobJSON, len(token.Top))
+		for j, alternative := range token.Top {
+			top[j] = topLogprobJSON(alternative)
+		}
+		out.Content[i] = tokenLogprobJSON{Token: token.Token, Logprob: token.Logprob, TopLogprobs: top}
+	}
+	return out
 }
 
 type completionResponse struct {
@@ -67,7 +100,7 @@ type completionResponse struct {
 }
 
 // message builds a non-streamed chat completion response.
-func (c completion) message(text []byte, finish domain.FinishReason, usage *domain.Usage) completionResponse {
+func (c completion) message(text []byte, finish domain.FinishReason, usage *domain.Usage, logprobs []domain.TokenLogprob) completionResponse {
 	if finish == "" {
 		finish = domain.FinishStop
 	}
@@ -76,8 +109,12 @@ func (c completion) message(text []byte, finish domain.FinishReason, usage *doma
 		Object:  "chat.completion",
 		Created: c.created,
 		Model:   c.model,
-		Choices: []completionChoice{{Message: messageJSON{Role: "assistant", Content: string(text)}, FinishReason: string(finish)}},
-		Usage:   newUsageJSON(usage),
+		Choices: []completionChoice{{
+			Message:      messageJSON{Role: "assistant", Content: string(text)},
+			FinishReason: string(finish),
+			Logprobs:     newLogprobsJSON(logprobs),
+		}},
+		Usage: newUsageJSON(usage),
 	}
 }
 
@@ -87,9 +124,10 @@ type chunkDelta struct {
 }
 
 type chunkChoice struct {
-	Index        int        `json:"index"`
-	Delta        chunkDelta `json:"delta"`
-	FinishReason *string    `json:"finish_reason"`
+	Index        int           `json:"index"`
+	Delta        chunkDelta    `json:"delta"`
+	FinishReason *string       `json:"finish_reason"`
+	Logprobs     *logprobsJSON `json:"logprobs,omitempty"`
 }
 
 type chunkResponse struct {
@@ -150,7 +188,7 @@ func (o *sseOutput) Write(chunk domain.Chunk) error {
 		delta.Role = "assistant"
 		o.sentRole = true
 	}
-	return o.send(o.completion.chunk([]chunkChoice{{Delta: delta}}, nil))
+	return o.send(o.completion.chunk([]chunkChoice{{Delta: delta, Logprobs: newLogprobsJSON(chunk.Logprobs)}}, nil))
 }
 
 // finish ends a complete answer: the finish reason, the usage if asked for, then [DONE].

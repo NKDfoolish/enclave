@@ -37,6 +37,9 @@ class Chunk:
     text: str
     page: int
     heading: str
+    # Set at indexing when the text addresses an AI reader with instructions
+    # (rag.domain.injection). Such chunks stay in the index, for counting, but are never searched.
+    suspected_injection: bool = False
 
 
 def chunk_sections(

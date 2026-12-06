@@ -68,7 +68,9 @@ class RagServiceServicer(object):
 
     def Answer(self, request, context):
         """Answer streams an answer: first the sources found, then the text as the model writes it,
-        then which sources the answer cited.
+        then which sources the answer cited. A question the safety model refuses ends with
+        INVALID_ARGUMENT and a google.rpc.ErrorInfo detail with reason "QUESTION_BLOCKED" (domain
+        "rag.enclave", metadata "risk"); a safety model that cannot be reached gives UNAVAILABLE.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')

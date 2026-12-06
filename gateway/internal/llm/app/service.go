@@ -66,6 +66,8 @@ type Metrics interface {
 	ObserveCall(record domain.UsageRecord)
 	ObserveFallback(alias string)
 	ObserveRateLimited(kind domain.ModelKind)
+	// ObserveRedactions counts personal identifiers replaced before an external call.
+	ObserveRedactions(kind domain.ModelKind, count int)
 }
 
 // ChatOutput receives the answer. Begin is called exactly once, before the first chunk, with
@@ -142,7 +144,7 @@ func (s *Service) Chat(ctx context.Context, call domain.Call, req domain.ChatReq
 	if err != nil {
 		return err
 	}
-	routes, err := s.allowedRoutes(ctx, call.WorkspaceID, alias, s.hasChatProvider)
+	routes, policy, err := s.allowedRoutes(ctx, call.WorkspaceID, alias, s.hasChatProvider)
 	if err != nil {
 		return err
 	}
@@ -155,7 +157,13 @@ func (s *Service) Chat(ctx context.Context, call domain.Call, req domain.ChatReq
 
 	var lastErr error
 	for i, route := range routes {
-		began, err := s.chatAttempt(ctx, call, alias, route, i+1, req, out)
+		routeReq := req
+		if policy.RedactsFor(route.Provider) {
+			var redactions int
+			routeReq.Messages, redactions = domain.RedactMessages(req.Messages)
+			s.metrics.ObserveRedactions(domain.KindChat, redactions)
+		}
+		began, err := s.chatAttempt(ctx, call, alias, route, i+1, routeReq, out)
 		if err == nil {
 			return nil
 		}
@@ -259,7 +267,7 @@ func (s *Service) Embed(ctx context.Context, call domain.Call, req domain.Embedd
 	if err != nil {
 		return domain.Embeddings{}, domain.Route{}, err
 	}
-	routes, err := s.allowedRoutes(ctx, call.WorkspaceID, alias, s.hasEmbedder)
+	routes, policy, err := s.allowedRoutes(ctx, call.WorkspaceID, alias, s.hasEmbedder)
 	if err != nil {
 		return domain.Embeddings{}, domain.Route{}, err
 	}
@@ -274,7 +282,13 @@ func (s *Service) Embed(ctx context.Context, call domain.Call, req domain.Embedd
 	ctx, span := startModelSpan(ctx, "embeddings", alias, route, 1)
 	defer span.End()
 	providerReq := req
-	providerReq.Inputs = route.PrefixInputs(req.Inputs, req.InputType)
+	providerReq.Inputs = req.Inputs
+	if policy.RedactsFor(route.Provider) {
+		var redactions int
+		providerReq.Inputs, redactions = domain.RedactInputs(req.Inputs)
+		s.metrics.ObserveRedactions(domain.KindEmbedding, redactions)
+	}
+	providerReq.Inputs = route.PrefixInputs(providerReq.Inputs, req.InputType)
 	started := s.now()
 	result, err := s.embedders[route.Provider.Name].Embed(ctx, route.Model, providerReq)
 	if err == nil && len(result.Vectors) != len(req.Inputs) {
@@ -307,11 +321,11 @@ func (s *Service) Embed(ctx context.Context, call domain.Call, req domain.Embedd
 }
 
 // allowedRoutes keeps the alias's routes whose provider is configured on this gateway and
-// allowed by the workspace's AI settings, in catalog order.
-func (s *Service) allowedRoutes(ctx context.Context, workspaceID uuid.UUID, alias domain.Alias, isConfigured func(string) bool) ([]domain.Route, error) {
+// allowed by the workspace's AI settings, in catalog order, and returns those settings.
+func (s *Service) allowedRoutes(ctx context.Context, workspaceID uuid.UUID, alias domain.Alias, isConfigured func(string) bool) ([]domain.Route, domain.Policy, error) {
 	policy, err := s.policies.Policy(ctx, workspaceID)
 	if err != nil {
-		return nil, fmt.Errorf("load ai policy: %w", err)
+		return nil, domain.Policy{}, fmt.Errorf("load ai policy: %w", err)
 	}
 	var routes []domain.Route
 	for _, route := range alias.Routes {
@@ -320,9 +334,9 @@ func (s *Service) allowedRoutes(ctx context.Context, workspaceID uuid.UUID, alia
 		}
 	}
 	if len(routes) == 0 {
-		return nil, fmt.Errorf("%w: no route of %q is both configured and allowed by the workspace's AI settings", domain.ErrNoAllowedProvider, alias.Name)
+		return nil, domain.Policy{}, fmt.Errorf("%w: no route of %q is both configured and allowed by the workspace's AI settings", domain.ErrNoAllowedProvider, alias.Name)
 	}
-	return routes, nil
+	return routes, policy, nil
 }
 
 // takeRateLimit takes one request from the workspace's rate limit, or returns a RateLimitError.
@@ -421,3 +435,6 @@ func (noMetrics) ObserveFallback(string) {}
 
 // ObserveRateLimited does nothing.
 func (noMetrics) ObserveRateLimited(domain.ModelKind) {}
+
+// ObserveRedactions does nothing.
+func (noMetrics) ObserveRedactions(domain.ModelKind, int) {}

@@ -31,6 +31,8 @@ class Config:
     gateway_url: str
     gateway_token: str
     chat_model: str
+    # The safety model's alias; empty turns the goal check off.
+    guard_model: str
     max_answer_tokens: int
     limits: Limits
 
@@ -70,6 +72,7 @@ def load() -> Config:
         gateway_url=os.environ.get("GATEWAY_URL", "http://localhost:8090/v1"),
         gateway_token=required("AGENT_GATEWAY_TOKEN"),
         chat_model=os.environ.get("AGENT_CHAT_MODEL", "chat-fast"),
+        guard_model=os.environ.get("AGENT_GUARD_MODEL", "guard-local"),
         max_answer_tokens=integer("AGENT_MAX_ANSWER_TOKENS", 2000),
         limits=Limits(
             max_steps=integer("AGENT_MAX_STEPS", 12),

@@ -43,7 +43,9 @@ type RagServiceClient interface {
 	// Ping proves the Go -> Python gRPC path works.
 	Ping(ctx context.Context, in *PingRequest, opts ...grpc.CallOption) (*PingResponse, error)
 	// Answer streams an answer: first the sources found, then the text as the model writes it,
-	// then which sources the answer cited.
+	// then which sources the answer cited. A question the safety model refuses ends with
+	// INVALID_ARGUMENT and a google.rpc.ErrorInfo detail with reason "QUESTION_BLOCKED" (domain
+	// "rag.enclave", metadata "risk"); a safety model that cannot be reached gives UNAVAILABLE.
 	Answer(ctx context.Context, in *AnswerRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[AnswerResponse], error)
 	// Search returns the passages most relevant to a query, after the same visibility filter and
 	// Postgres re-check as Answer, without calling a chat model. Used by the MCP server's
@@ -130,7 +132,9 @@ type RagServiceServer interface {
 	// Ping proves the Go -> Python gRPC path works.
 	Ping(context.Context, *PingRequest) (*PingResponse, error)
 	// Answer streams an answer: first the sources found, then the text as the model writes it,
-	// then which sources the answer cited.
+	// then which sources the answer cited. A question the safety model refuses ends with
+	// INVALID_ARGUMENT and a google.rpc.ErrorInfo detail with reason "QUESTION_BLOCKED" (domain
+	// "rag.enclave", metadata "risk"); a safety model that cannot be reached gives UNAVAILABLE.
 	Answer(*AnswerRequest, grpc.ServerStreamingServer[AnswerResponse]) error
 	// Search returns the passages most relevant to a query, after the same visibility filter and
 	// Postgres re-check as Answer, without calling a chat model. Used by the MCP server's

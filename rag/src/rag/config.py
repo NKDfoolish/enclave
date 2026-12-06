@@ -31,6 +31,8 @@ class Config:
     # Gateway aliases. Changing the embedding model means re-indexing every document.
     embedding_model: str
     chat_model: str
+    # The safety model's alias ("guard-local"). Empty turns the question and answer checks off.
+    guard_model: str
     # How many passages the model sees, and the lowest similarity worth showing it.
     top_k: int
     min_score: float
@@ -73,6 +75,7 @@ def load() -> Config:
         gateway_token=required("RAG_GATEWAY_TOKEN"),
         embedding_model=os.environ.get("RAG_EMBEDDING_MODEL", "embed-local"),
         chat_model=os.environ.get("RAG_CHAT_MODEL", "chat-fast"),
+        guard_model=os.environ.get("RAG_GUARD_MODEL", "guard-local"),
         top_k=number("RAG_TOP_K", "6", int),
         min_score=number("RAG_MIN_SCORE", "0.6", float),
         max_answer_tokens=number("RAG_MAX_ANSWER_TOKENS", "4000", int),

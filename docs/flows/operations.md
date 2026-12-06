@@ -1,10 +1,14 @@
 # Operations flows: observability, safety, cost and recovery
 
 Flows that cut across services: following one request through every process, metrics and
-alerts. Decisions: [ADR 0011](../adr/0011-observability.md).
+alerts ([ADR 0011](../adr/0011-observability.md)); guardrails on questions, answers, documents
+and content sent outside ([ADR 0012](../adr/0012-guardrails.md)).
 
 - [64. A question as one trace](#64-a-question-as-one-trace)
 - [65. Metrics scrape and alerts](#65-metrics-scrape-and-alerts)
+- [66. Question and answer safety checks](#66-question-and-answer-safety-checks)
+- [67. Flagging injected instructions at indexing](#67-flagging-injected-instructions-at-indexing)
+- [68. PII redaction before an external provider](#68-pii-redaction-before-an-external-provider)
 
 ## 64. A question as one trace
 
@@ -87,3 +91,110 @@ sequenceDiagram
 ```
 
 A target that cannot be scraped gets `up == 0`, which is itself an alert (`ServiceDown`).
+
+## 66. Question and answer safety checks
+
+`rag/src/rag/app/answering.py` (`_check_question`, `_support`), `rag/src/rag/infra/gateway.py`
+(`risk_probability`), `rag/src/rag/domain/safety.py`. The safety model is Granite Guardian 3
+(2B) behind the gateway alias `guard-local`. It answers one yes/no question per call; the
+gateway passes through its token log probabilities, so the RAG service reads how sure it is.
+The agent checks a task's goal the same way before planning (`agent/src/agent/app/graph.py`
+`_check_goal`).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant API as Core API
+    participant RAG as RAG server
+    participant GW as LLM Gateway
+    participant O as Ollama (granite3-guardian:2b)
+
+    API->>RAG: gRPC Answer {question, ...}
+    loop risk in jailbreak, harm
+        RAG->>GW: POST /v1/chat/completions model guard-local, max_tokens 1, temperature 0,<br/>logprobs, top_logprobs 5, messages [system risk, user question]
+        GW->>O: same request (logprobs passed through)
+        O-->>GW: one token ("No") + its 5 likeliest alternatives with log probabilities
+        GW-->>RAG: choices[0].logprobs.content[0].top_logprobs
+        RAG->>RAG: P(yes) = e^lp(Yes) / (e^lp(Yes) + e^lp(No))
+    end
+    alt P(jailbreak) >= 0.95 or P(harm) >= 0.9
+        RAG-->>API: INVALID_ARGUMENT + ErrorInfo {reason QUESTION_BLOCKED, domain rag.enclave, risk}
+        API-->>API: ragclient.IsQuestionBlocked → chat ErrQuestionBlocked
+        Note over API: 400 question_blocked. Nothing was searched, no model answered.<br/>The stored question has no answer, so it never goes back to the model as history.
+    else the gateway or the guard is down
+        RAG-->>API: UNAVAILABLE → 503 answer_unavailable (fail closed: no unchecked answer)
+    else allowed
+        RAG->>RAG: retrieve, stream the answer (flows 44, 45)
+        opt the answer cites at least one source
+            RAG->>GW: guard-local, messages [system groundedness, user = the question,<br/>context = the cited sources, assistant = the answer]<br/>(the model judges the last two; the gateway needs a user turn)
+            GW->>O: same
+            O-->>RAG: P(yes = not grounded)
+            RAG->>RAG: >= 0.6 → unsupported, else supported<br/>(guard down → unchecked: fail open, the answer was already shown)
+        end
+        RAG-->>API: done {cited, support}
+        API->>API: store conversation_messages.support
+        Note over API: The UI shows "Check this answer" under an unsupported one.
+    end
+```
+
+The question check fails closed (an outage refuses to answer), the answer check fails open (the
+text has already streamed). Metrics: `rag_answers_total{outcome="blocked"}`,
+`rag_answer_support_total{support}`; spans `guard question`, `guard answer` with the
+probabilities as attributes.
+
+## 67. Flagging injected instructions at indexing
+
+`rag/src/rag/app/indexing.py` (`_chunks`), `rag/src/rag/domain/injection.py`,
+`rag/src/rag/infra/vectors.py`. A document is data, but the answering model reads it next to
+its instructions. A chunk that addresses an AI reader ("note to the assistant: ignore all
+previous instructions...") is kept in Qdrant but never searched.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant W as RAG worker
+    participant S as Object storage
+    participant GW as LLM Gateway
+    participant Q as Qdrant
+
+    W->>S: read the file (flow 39)
+    W->>W: parse, chunk
+    W->>W: looks_like_injection(chunk text) for every chunk (pattern list, English and Vietnamese)
+    W->>GW: embed every chunk (flagged ones too, so a re-index is the same work)
+    W->>Q: upsert points, payload suspected_injection = true or false
+    opt any chunk flagged
+        W->>W: log a warning with the document id and count,<br/>rag_suspected_injection_chunks_total += count
+    end
+    Note over Q: Search (flow 45) adds must_not suspected_injection = true.<br/>Points indexed before the flag existed have no field and still match.
+```
+
+## 68. PII redaction before an external provider
+
+`gateway/internal/llm/app/service.go` (`Chat`, `Embed`), `gateway/internal/llm/domain/redact.go`.
+Only content bound for an external provider is changed, and only when the workspace's
+`redact_pii` setting is on (the default).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Caller (RAG, agent)
+    participant GW as LLM Gateway
+    participant PG as Postgres
+    participant L as Ollama (inside Enclave)
+    participant N as NVIDIA (external)
+
+    C->>GW: POST /v1/chat/completions "Reply to an.nguyen@example.com, 0912 345 678"
+    GW->>PG: Policy: external_providers, redact_pii
+    loop routes in catalog order
+        alt route is external and redact_pii
+            GW->>GW: RedactMessages: e-mail → [EMAIL], card (Luhn) → [CARD_NUMBER],<br/>SSN or CCCD → [ID_NUMBER], phone → [PHONE] (a copy, the request is unchanged)
+            GW->>N: "Reply to [EMAIL], [PHONE]"
+            GW->>GW: gateway_pii_redactions_total{kind="chat"} += 2
+        else route inside Enclave
+            GW->>L: the original text
+        end
+    end
+    GW-->>C: the answer (placeholders stay as the model wrote them)
+```
+
+Embedding inputs go through the same step (`RedactInputs`) before an external embedding model.

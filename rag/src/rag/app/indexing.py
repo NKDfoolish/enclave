@@ -9,7 +9,7 @@ delete that races an indexing run is caught by checking Postgres again after wri
 import hashlib
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from rag.domain.chunks import Chunk, Section, chunk_sections, embedding_text
@@ -20,6 +20,7 @@ from rag.domain.documents import (
     IndexState,
     ParseError,
 )
+from rag.domain.injection import looks_like_injection
 
 log = logging.getLogger("rag.indexing")
 
@@ -84,6 +85,8 @@ class SyncResult:
     # "indexed", "refreshed" (only visibility changed), "removed" or "failed".
     outcome: str
     chunks: int = 0
+    # Chunks that look like instructions to an AI reader; stored but never searched.
+    suspected_injection: int = 0
     error: str = ""
 
 
@@ -162,8 +165,15 @@ class Indexer:
             indexed_title=document.title,
             chunk_count=len(chunks),
         )
+        suspected = sum(chunk.suspected_injection for chunk in chunks)
+        if suspected:
+            log.warning(
+                "document %s: %d chunks look like instructions to an AI and are not searched",
+                document_id,
+                suspected,
+            )
         log.info("indexed document %s: %d chunks", document_id, len(chunks))
-        return SyncResult("indexed", chunks=len(chunks))
+        return SyncResult("indexed", chunks=len(chunks), suspected_injection=suspected)
 
     def record_failure(self, document_id: str, error: str) -> None:
         """Marks a document failed after its message was given up on."""
@@ -182,11 +192,12 @@ class Indexer:
         )
 
     def _chunks(self, document: DocumentRecord) -> list[Chunk]:
-        """Read the stored file, check it is the validated upload, and split it into chunks."""
+        """Read the stored file, check it is the validated upload, split it and flag injections."""
         data = self._files.read(document.storage_key)
         if hashlib.sha256(data).digest() != document.sha256:
             raise ParseError("stored file differs from validated upload")
-        return chunk_sections(self._parse(document.content_type, data))
+        chunks = chunk_sections(self._parse(document.content_type, data))
+        return [replace(c, suspected_injection=looks_like_injection(c.text)) for c in chunks]
 
     def _fail(self, document: DocumentRecord, error: str) -> SyncResult:
         """Remove the document's chunks and record why it cannot be indexed."""

@@ -94,6 +94,9 @@ object) is described in [docs/database.md](../database.md).
 | 63 | [A rate limit reaches the caller](chat.md#63-a-rate-limit-reaches-the-caller) | gateway 429 during chat, MCP tools or an agent run | `RateLimitedError`, `ragclient.RetryDelay`, `RATE_LIMIT_RETRY` |
 | 64 | [A question as one trace](operations.md#64-a-question-as-one-trace) | every traced request | `internal/platform/telemetry`, `rag/src/rag/infra/telemetry.py` |
 | 65 | [Metrics scrape and alerts](operations.md#65-metrics-scrape-and-alerts) | Prometheus, every 10 s | `observability/prometheus.yaml`, `alerts.yaml` |
+| 66 | [Question and answer safety checks](operations.md#66-question-and-answer-safety-checks) | every question, every agent goal | `rag/app/answering.py` `_check_question`, `_support` |
+| 67 | [Flagging injected instructions at indexing](operations.md#67-flagging-injected-instructions-at-indexing) | every indexed chunk | `rag/domain/injection.py`, `Indexer._chunks` |
+| 68 | [PII redaction before an external provider](operations.md#68-pii-redaction-before-an-external-provider) | chat or embedding call on an external route | `gateway/internal/llm/domain/redact.go` |
 
 ## Components
 

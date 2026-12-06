@@ -13,6 +13,7 @@ from grpc_status import rpc_status
 from opentelemetry.instrumentation.grpc import server_interceptor
 
 from rag.app.answering import (
+    AnswerDone,
     Answerer,
     AnswerText,
     InvalidQuestionError,
@@ -28,9 +29,13 @@ from rag.app.library import (
 )
 from rag.domain.answer import Turn
 from rag.domain.documents import GatewayError, ParseError, RateLimitedError
+from rag.domain.safety import QuestionBlockedError
 from rag.transport import metrics
 
 SERVICE_NAME = "rag"
+# google.rpc.ErrorInfo of a refused question; the Core API matches on both.
+ERROR_DOMAIN = "rag.enclave"
+BLOCKED_REASON = "QUESTION_BLOCKED"
 
 log = logging.getLogger("rag.grpc")
 
@@ -81,10 +86,16 @@ class RagService(rag_pb2_grpc.RagServiceServicer):
                     return
                 if isinstance(event, SourcesFound) and not event.sources:
                     outcome = "no_sources"
+                if isinstance(event, AnswerDone):
+                    metrics.ANSWER_SUPPORT.labels(event.support).inc()
                 yield _to_proto(event)
         except InvalidQuestionError as exc:
             outcome = "invalid"
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+        except QuestionBlockedError as exc:
+            outcome = "blocked"
+            log.info("answer %s: %s", request.request_id, exc)
+            _abort_blocked(context, exc.risk)
         except GatewayError as exc:
             # Not retryable means a setting blocks the call (e.g. the workspace allows no
             # provider for the model): the Core API reports it instead of retrying.
@@ -183,6 +194,28 @@ def _abort_for_gateway(context: grpc.ServicerContext, exc: GatewayError) -> None
         context.abort(grpc.StatusCode.FAILED_PRECONDITION, str(exc))
 
 
+def _abort_blocked(context: grpc.ServicerContext, risk: str) -> None:
+    """End the call with INVALID_ARGUMENT and an ErrorInfo saying the safety model refused it.
+
+    The reason tells the Core API this is not a malformed request; the message stays generic so
+    nobody learns how close an attempt came to passing.
+    """
+    error_info = error_details_pb2.ErrorInfo(
+        reason=BLOCKED_REASON, domain=ERROR_DOMAIN, metadata={"risk": risk}
+    )
+    detail = any_pb2.Any()
+    detail.Pack(error_info)
+    context.abort_with_status(
+        rpc_status.to_status(
+            status_pb2.Status(
+                code=code_pb2.INVALID_ARGUMENT,
+                message="the question was refused by the safety check",
+                details=[detail],
+            )
+        )
+    )
+
+
 def _to_proto(event) -> rag_pb2.AnswerResponse:
     """Convert an answer event into its protobuf message."""
     if isinstance(event, SourcesFound):
@@ -203,7 +236,7 @@ def _to_proto(event) -> rag_pb2.AnswerResponse:
         )
     if isinstance(event, AnswerText):
         return rag_pb2.AnswerResponse(delta=event.text)
-    return rag_pb2.AnswerResponse(done=rag_pb2.Done(cited=event.cited))
+    return rag_pb2.AnswerResponse(done=rag_pb2.Done(cited=event.cited, support=event.support))
 
 
 def build_server(

@@ -38,6 +38,7 @@ def main() -> None:
         config.embedding_model,
         config.chat_model,
         config.max_answer_tokens,
+        guard_model=config.guard_model,
     )
     vectors = VectorStore(config.qdrant_url, config.embedding_model)
     documents = Documents(pool)
@@ -48,6 +49,7 @@ def main() -> None:
         access=documents,
         top_k=config.top_k,
         min_score=config.min_score,
+        guard=gateway if config.guard_model else None,
     )
     # The MCP tools (Part 6): the same retrieval rules, plus whole-document text from storage.
     library = Library(
@@ -66,10 +68,11 @@ def main() -> None:
     server, port = build_server(config.grpc_listen, answerer, service_token, library)
     server.start()
     log.info(
-        "rag gRPC server listening on port %d (embedding %s, chat %s)",
+        "rag gRPC server listening on port %d (embedding %s, chat %s, guard %s)",
         port,
         config.embedding_model,
         config.chat_model,
+        config.guard_model or "off",
     )
 
     # Stop gracefully on Ctrl+C or container stop, letting in-flight calls finish.

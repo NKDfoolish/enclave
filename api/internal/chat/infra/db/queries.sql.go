@@ -13,8 +13,8 @@ import (
 )
 
 const addMessage = `-- name: AddMessage :one
-INSERT INTO conversation_messages (conversation_id, role, content, citations, grounded, source_document_ids)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO conversation_messages (conversation_id, role, content, citations, grounded, source_document_ids, support)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING id, created_at
 `
 
@@ -25,6 +25,7 @@ type AddMessageParams struct {
 	Citations         []byte
 	Grounded          bool
 	SourceDocumentIds []uuid.UUID
+	Support           string
 }
 
 type AddMessageRow struct {
@@ -40,6 +41,7 @@ func (q *Queries) AddMessage(ctx context.Context, arg AddMessageParams) (AddMess
 		arg.Citations,
 		arg.Grounded,
 		arg.SourceDocumentIds,
+		arg.Support,
 	)
 	var i AddMessageRow
 	err := row.Scan(&i.ID, &i.CreatedAt)
@@ -153,7 +155,7 @@ func (q *Queries) DeleteConversation(ctx context.Context, arg DeleteConversation
 }
 
 const messages = `-- name: Messages :many
-SELECT id, role, content, citations, grounded, created_at, source_document_ids
+SELECT id, role, content, citations, grounded, created_at, source_document_ids, support
 FROM conversation_messages
 WHERE conversation_id = $1
 ORDER BY id
@@ -167,6 +169,7 @@ type MessagesRow struct {
 	Grounded          bool
 	CreatedAt         time.Time
 	SourceDocumentIds []uuid.UUID
+	Support           string
 }
 
 func (q *Queries) Messages(ctx context.Context, conversationID uuid.UUID) ([]MessagesRow, error) {
@@ -186,6 +189,7 @@ func (q *Queries) Messages(ctx context.Context, conversationID uuid.UUID) ([]Mes
 			&i.Grounded,
 			&i.CreatedAt,
 			&i.SourceDocumentIds,
+			&i.Support,
 		); err != nil {
 			return nil, err
 		}

@@ -13,13 +13,14 @@ import (
 )
 
 const aISettings = `-- name: AISettings :one
-SELECT external_providers, mcp_clients_allowed, updated_at
+SELECT external_providers, mcp_clients_allowed, redact_pii, updated_at
 FROM workspace_ai_settings WHERE workspace_id = $1
 `
 
 type AISettingsRow struct {
 	ExternalProviders []string
 	McpClientsAllowed bool
+	RedactPii         bool
 	UpdatedAt         time.Time
 }
 
@@ -27,7 +28,12 @@ type AISettingsRow struct {
 func (q *Queries) AISettings(ctx context.Context, workspaceID uuid.UUID) (AISettingsRow, error) {
 	row := q.db.QueryRow(ctx, aISettings, workspaceID)
 	var i AISettingsRow
-	err := row.Scan(&i.ExternalProviders, &i.McpClientsAllowed, &i.UpdatedAt)
+	err := row.Scan(
+		&i.ExternalProviders,
+		&i.McpClientsAllowed,
+		&i.RedactPii,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -363,26 +369,29 @@ func (q *Queries) RevokeInvitation(ctx context.Context, arg RevokeInvitationPara
 }
 
 const saveAISettings = `-- name: SaveAISettings :one
-INSERT INTO workspace_ai_settings (workspace_id, external_providers, mcp_clients_allowed, updated_by)
-VALUES ($1, $2, $3, $4)
+INSERT INTO workspace_ai_settings (workspace_id, external_providers, mcp_clients_allowed, redact_pii, updated_by)
+VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (workspace_id) DO UPDATE
 SET external_providers = EXCLUDED.external_providers,
     mcp_clients_allowed = EXCLUDED.mcp_clients_allowed,
+    redact_pii = EXCLUDED.redact_pii,
     updated_by = EXCLUDED.updated_by,
     updated_at = now()
-RETURNING external_providers, mcp_clients_allowed, updated_at
+RETURNING external_providers, mcp_clients_allowed, redact_pii, updated_at
 `
 
 type SaveAISettingsParams struct {
 	WorkspaceID       uuid.UUID
 	ExternalProviders []string
 	McpClientsAllowed bool
+	RedactPii         bool
 	UpdatedBy         *uuid.UUID
 }
 
 type SaveAISettingsRow struct {
 	ExternalProviders []string
 	McpClientsAllowed bool
+	RedactPii         bool
 	UpdatedAt         time.Time
 }
 
@@ -391,10 +400,16 @@ func (q *Queries) SaveAISettings(ctx context.Context, arg SaveAISettingsParams) 
 		arg.WorkspaceID,
 		arg.ExternalProviders,
 		arg.McpClientsAllowed,
+		arg.RedactPii,
 		arg.UpdatedBy,
 	)
 	var i SaveAISettingsRow
-	err := row.Scan(&i.ExternalProviders, &i.McpClientsAllowed, &i.UpdatedAt)
+	err := row.Scan(
+		&i.ExternalProviders,
+		&i.McpClientsAllowed,
+		&i.RedactPii,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 

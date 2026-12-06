@@ -16,7 +16,7 @@ A decision is never edited away: a new ADR supersedes it and both stay.
 | [0008](0008-mcp-server.md) | MCP server as a separate Go service holding no permissions; personal tokens per member and workspace; admin opt-in; two read-only tools | accepted | 2026-12-05 |
 | [0009](0009-agent.md) | Approval-gated agent: LangGraph in Python for runs and checkpoints, Core API for tasks and approvals bound to an inputs hash; MCP with task-scoped tokens; idempotent writes | accepted | 2026-12-05 |
 | [0010](0010-rate-limit-errors.md) | Rate limits reach the caller as 429 with the wait, through every hop: gRPC `RESOURCE_EXHAUSTED` with `RetryInfo`, `Retry-After` over HTTP; the agent retries steps on its own | accepted | 2026-12-05 |
-
 | [0011](0011-observability.md) | Traces with OpenTelemetry (OTLP → collector → Jaeger), metrics with Prometheus on a private port per process, alert rules, Grafana provisioned from files | accepted | 2026-12-06 |
+| [0012](0012-guardrails.md) | Guardrails: Granite Guardian (local, via the gateway, read through logprobs) checks questions, answers and agent goals; a pattern list flags injected instructions in documents; the gateway redacts PII for external providers | accepted | 2026-12-06 |
 
 New ADR: copy the shape of the latest one, take the next number, add a row here.

@@ -62,6 +62,11 @@ func New(opts Options) *Client {
 
 // StreamChat starts a streamed message with the Anthropic Messages API.
 func (c *Client) StreamChat(ctx context.Context, model string, req domain.ChatRequest) (app.ChatStream, error) {
+	if req.Logprobs {
+		// Anthropic's API has no token log probabilities. Refusing (not retryable) lets the
+		// gateway fall back to a route that has them instead of answering without.
+		return nil, domain.NewStatusError(c.provider, http.StatusBadRequest, errors.New("logprobs are not supported"))
+	}
 	params := sdk.MessageNewParams{
 		Model:     model,
 		MaxTokens: defaultMaxTokens,
@@ -79,6 +84,8 @@ func (c *Client) StreamChat(ctx context.Context, model string, req domain.ChatRe
 			params.Messages = append(params.Messages, sdk.NewUserMessage(sdk.NewTextBlock(message.Content)))
 		case domain.RoleAssistant:
 			params.Messages = append(params.Messages, sdk.NewAssistantMessage(sdk.NewTextBlock(message.Content)))
+		case domain.RoleContext:
+			params.Messages = append(params.Messages, sdk.NewUserMessage(sdk.NewTextBlock("Context:\n"+message.Content)))
 		}
 	}
 	if req.JSONOutput {

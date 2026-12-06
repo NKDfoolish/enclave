@@ -4,6 +4,7 @@ The gateway decides which provider answers, enforces the workspace's AI settings
 limit, and records the cost; this client only names the alias and the workspace.
 """
 
+import math
 from collections.abc import Iterator
 
 import httpx
@@ -14,6 +15,9 @@ from rag.domain.documents import GatewayError, RateLimitedError
 
 WORKSPACE_HEADER = "X-Enclave-Workspace-ID"
 REQUEST_ID_HEADER = "X-Request-ID"
+
+# How many likeliest first tokens the safety model reports; "Yes" and "No" are always among them.
+_GUARD_TOP_LOGPROBS = 5
 
 # The gateway accepts at most 256 inputs per call; smaller batches keep each request quick.
 EMBED_BATCH = 32
@@ -34,6 +38,7 @@ class Gateway:
         embedding_model: str,
         chat_model: str,
         max_answer_tokens: int,
+        guard_model: str = "",
         timeout_seconds: float = 300,
     ):
         # Retries are off: the gateway already falls back between providers, and the worker
@@ -44,6 +49,7 @@ class Gateway:
         self.embedding_model = embedding_model
         self._chat_model = chat_model
         self._max_answer_tokens = max_answer_tokens
+        self._guard_model = guard_model
 
     def embed(
         self, texts: list[str], input_type: str, workspace_id: str, request_id: str = ""
@@ -90,6 +96,48 @@ class Gateway:
             for chunk in stream:
                 if chunk.choices and chunk.choices[0].delta.content:
                     yield chunk.choices[0].delta.content
+
+    def risk_probability(
+        self, risk: str, messages: list[dict], workspace_id: str, request_id: str = ""
+    ) -> float:
+        """Return the safety model's probability that messages carry risk ("jailbreak", ...).
+
+        The model answers "Yes" or "No" in one token. Its log probabilities give how sure it
+        is: P(yes) = e^lp(yes) / (e^lp(yes) + e^lp(no)), read from the first token's top
+        alternatives.
+        """
+        try:
+            response = self._client.chat.completions.create(
+                model=self._guard_model,
+                messages=[{"role": "system", "content": risk}, *messages],
+                max_tokens=1,
+                temperature=0,
+                logprobs=True,
+                top_logprobs=_GUARD_TOP_LOGPROBS,
+                extra_headers=_headers(workspace_id, request_id),
+            )
+        except openai.APIStatusError as exc:
+            raise _status_error("guard", exc) from exc
+        except openai.APIConnectionError as exc:
+            raise GatewayError(f"guard: gateway unreachable: {exc}", retryable=True) from exc
+        return _yes_probability(response)
+
+
+def _yes_probability(response) -> float:
+    """Return P(yes) among the yes/no alternatives of the first answer token."""
+    logprobs = response.choices[0].logprobs if response.choices else None
+    if logprobs is None or not logprobs.content:
+        raise GatewayError("guard: the model returned no logprobs", retryable=False)
+    yes = no = 0.0
+    for alternative in logprobs.content[0].top_logprobs:
+        word = alternative.token.strip().lower()
+        if word == "yes":
+            yes += math.exp(alternative.logprob)
+        elif word == "no":
+            no += math.exp(alternative.logprob)
+    if yes + no == 0:
+        raise GatewayError("guard: neither yes nor no among the likeliest tokens", retryable=False)
+    return yes / (yes + no)
 
 
 def _headers(workspace_id: str, request_id: str) -> dict[str, str]:

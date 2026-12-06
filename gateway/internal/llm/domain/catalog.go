@@ -129,16 +129,20 @@ func (c Catalog) Aliases() []Alias {
 
 // Policy is a workspace's AI settings as the gateway enforces them.
 type Policy struct {
-	allowedExternal []string
-}
-
-// NewPolicy returns a Policy that allows the listed external providers.
-func NewPolicy(allowedExternal []string) Policy {
-	return Policy{allowedExternal: slices.Clone(allowedExternal)}
+	// AllowedExternal names the external providers the workspace admin allowed.
+	AllowedExternal []string
+	// RedactPII replaces personal identifiers before content goes to an external provider.
+	RedactPII bool
 }
 
 // Allows reports whether content may be sent to provider. Providers inside Enclave are
 // always allowed; external ones only when the workspace admin listed them.
 func (p Policy) Allows(provider Provider) bool {
-	return !provider.External || slices.Contains(p.allowedExternal, provider.Name)
+	return !provider.External || slices.Contains(p.AllowedExternal, provider.Name)
+}
+
+// RedactsFor reports whether content for provider must have its PII replaced first: only
+// external providers, and only when the workspace has redaction on.
+func (p Policy) RedactsFor(provider Provider) bool {
+	return provider.External && p.RedactPII
 }

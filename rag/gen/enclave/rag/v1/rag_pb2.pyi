@@ -75,10 +75,12 @@ class Source(_message.Message):
     def __init__(self, number: _Optional[int] = ..., document_id: _Optional[str] = ..., title: _Optional[str] = ..., page: _Optional[int] = ..., section: _Optional[str] = ..., snippet: _Optional[str] = ...) -> None: ...
 
 class Done(_message.Message):
-    __slots__ = ("cited",)
+    __slots__ = ("cited", "support")
     CITED_FIELD_NUMBER: _ClassVar[int]
+    SUPPORT_FIELD_NUMBER: _ClassVar[int]
     cited: _containers.RepeatedScalarFieldContainer[int]
-    def __init__(self, cited: _Optional[_Iterable[int]] = ...) -> None: ...
+    support: str
+    def __init__(self, cited: _Optional[_Iterable[int]] = ..., support: _Optional[str] = ...) -> None: ...
 
 class SearchRequest(_message.Message):
     __slots__ = ("workspace_id", "visibilities", "query", "limit", "request_id")

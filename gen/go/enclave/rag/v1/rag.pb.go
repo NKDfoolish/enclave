@@ -488,7 +488,10 @@ func (x *Source) GetSnippet() string {
 type Done struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Numbers of the sources the answer cites. Empty when the answer cites none.
-	Cited         []int32 `protobuf:"varint,1,rep,packed,name=cited,proto3" json:"cited,omitempty"`
+	Cited []int32 `protobuf:"varint,1,rep,packed,name=cited,proto3" json:"cited,omitempty"`
+	// Whether a safety model found the answer supported by the sources it cites: "supported",
+	// "unsupported" or "unchecked" (no citations, no safety model, or it could not be reached).
+	Support       string `protobuf:"bytes,2,opt,name=support,proto3" json:"support,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -528,6 +531,13 @@ func (x *Done) GetCited() []int32 {
 		return x.Cited
 	}
 	return nil
+}
+
+func (x *Done) GetSupport() string {
+	if x != nil {
+		return x.Support
+	}
+	return ""
 }
 
 type SearchRequest struct {
@@ -971,9 +981,10 @@ const file_enclave_rag_v1_rag_proto_rawDesc = "" +
 	"\x05title\x18\x03 \x01(\tR\x05title\x12\x12\n" +
 	"\x04page\x18\x04 \x01(\x05R\x04page\x12\x18\n" +
 	"\asection\x18\x05 \x01(\tR\asection\x12\x18\n" +
-	"\asnippet\x18\x06 \x01(\tR\asnippet\"\x1c\n" +
+	"\asnippet\x18\x06 \x01(\tR\asnippet\"6\n" +
 	"\x04Done\x12\x14\n" +
-	"\x05cited\x18\x01 \x03(\x05R\x05cited\"\xa1\x01\n" +
+	"\x05cited\x18\x01 \x03(\x05R\x05cited\x12\x18\n" +
+	"\asupport\x18\x02 \x01(\tR\asupport\"\xa1\x01\n" +
 	"\rSearchRequest\x12!\n" +
 	"\fworkspace_id\x18\x01 \x01(\tR\vworkspaceId\x12\"\n" +
 	"\fvisibilities\x18\x02 \x03(\tR\fvisibilities\x12\x14\n" +

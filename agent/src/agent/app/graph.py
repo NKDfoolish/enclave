@@ -42,6 +42,7 @@ from agent.domain.run import (
     RateLimitedError,
     RunFailedError,
 )
+from agent.domain.safety import GOAL_RISK_THRESHOLDS
 
 logger = logging.getLogger(__name__)
 # The OpenTelemetry API is a no-op until the entry point installs a provider.
@@ -91,6 +92,16 @@ class ChatModel(Protocol):
         self, messages: list[dict], workspace_id: str, request_id: str
     ) -> Completion:
         """Return the model's reply to messages."""
+        ...
+
+
+class RiskScorer(Protocol):
+    """A safety model behind the LLM Gateway."""
+
+    async def risk_probability(
+        self, risk: str, messages: list[dict], workspace_id: str, request_id: str
+    ) -> float:
+        """Return the probability, from 0 to 1, that messages carry risk."""
         ...
 
 
@@ -154,12 +165,14 @@ def build_graph(
     limits: Limits,
     checkpointer: BaseCheckpointSaver,
     retry_policy: RetryPolicy = RATE_LIMIT_RETRY,
+    guard: RiskScorer | None = None,
 ) -> CompiledStateGraph:
     """Compile the agent graph with the given model, limits and checkpointer.
 
     retry_policy says when a step that raised runs again; tests pass one with short pauses.
+    guard, when set, checks the goal before planning (None turns the check off).
     """
-    agent = _Agent(model, limits)
+    agent = _Agent(model, limits, guard)
     nodes = [
         ("plan", agent.plan),
         ("search", agent.search),
@@ -191,13 +204,15 @@ class _Agent:
     max_model_calls and max_cost_microusd. A limit reached raises RunFailedError.
     """
 
-    def __init__(self, model: ChatModel, limits: Limits):
+    def __init__(self, model: ChatModel, limits: Limits, guard: RiskScorer | None):
         self._model = model
         self._limits = limits
+        self._guard = guard
 
     async def plan(self, state: State, runtime: Runtime[RunContext]) -> dict:
-        """Ask the model for search queries; fall back to the goal itself."""
+        """Check the goal, then ask the model for search queries; fall back to the goal itself."""
         usage = self._count_step(state)
+        await self._check_goal(state, runtime)
         reply, usage = await self._ask(
             state, usage, runtime, prompts.PLAN, f"Task: {state['goal']}"
         )
@@ -342,6 +357,22 @@ class _Agent:
         if usage["steps"] > self._limits.max_steps:
             raise RunFailedError(f"step limit reached ({self._limits.max_steps})")
         return usage
+
+    async def _check_goal(self, state: State, runtime: Runtime[RunContext]) -> None:
+        """Raise RunFailedError if the safety model takes the goal for a jailbreak or harm.
+
+        A safety model that cannot be reached raises TransientError from the gateway client:
+        the run stops unchecked and can be resumed, rather than run without the check.
+        """
+        if self._guard is None:
+            return
+        messages = [{"role": "user", "content": state["goal"]}]
+        for risk, threshold in GOAL_RISK_THRESHOLDS.items():
+            probability = await self._guard.risk_probability(
+                risk, messages, state["workspace_id"], runtime.context.request_id
+            )
+            if probability >= threshold:
+                raise RunFailedError("the goal was refused by the safety check")
 
     async def _ask(
         self, state: State, usage: dict, runtime: Runtime[RunContext], system: str, user: str

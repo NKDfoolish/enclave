@@ -12,6 +12,7 @@ import (
 type aiSettingsResponse struct {
 	ExternalProviders []string `json:"external_providers"`
 	MCPClientsAllowed bool     `json:"mcp_clients_allowed"`
+	RedactPII         bool     `json:"redact_pii"`
 	// AvailableExternalProviders lets the UI offer every provider an admin could allow.
 	AvailableExternalProviders []string `json:"available_external_providers"`
 	// UpdatedAt is null while the workspace still uses the default.
@@ -23,6 +24,7 @@ func newAISettingsResponse(settings domain.AISettings) aiSettingsResponse {
 	response := aiSettingsResponse{
 		ExternalProviders:          providerNames(settings.ExternalProviders),
 		MCPClientsAllowed:          settings.MCPClientsAllowed,
+		RedactPII:                  settings.RedactPII,
 		AvailableExternalProviders: providerNames(domain.ExternalProviders()),
 	}
 	if !settings.UpdatedAt.IsZero() {
@@ -65,6 +67,8 @@ func (h *Handler) updateAISettings(w http.ResponseWriter, r *http.Request) {
 		ExternalProviders []string `json:"external_providers"`
 		// MCPClientsAllowed is optional: omitted keeps the current value.
 		MCPClientsAllowed *bool `json:"mcp_clients_allowed"`
+		// RedactPII is optional: omitted keeps the current value.
+		RedactPII *bool `json:"redact_pii"`
 	}
 	if err := httpserver.ReadJSON(w, r, &body); err != nil {
 		httpserver.WriteError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
@@ -74,6 +78,7 @@ func (h *Handler) updateAISettings(w http.ResponseWriter, r *http.Request) {
 	settings, err := h.service.UpdateAISettings(r.Context(), caller(r), workspaceID, app.AISettingsChange{
 		ExternalProviders: body.ExternalProviders,
 		MCPClientsAllowed: body.MCPClientsAllowed,
+		RedactPII:         body.RedactPII,
 	})
 	if err != nil {
 		h.writeError(w, r, err)

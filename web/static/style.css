@@ -107,6 +107,7 @@ code { word-break: break-all; }
 .message.assistant { align-self: flex-start; }
 .citations { margin: 6px 0 0; padding-left: 20px; font-size: 13px; }
 .citations:empty { display: none; }
+.warning-text { margin: 6px 0 0; font-size: 13px; color: #8a5a00; }
 button.link { background: none; border: none; padding: 2px 0; color: inherit; text-align: left; cursor: pointer; }
 button.link.active { font-weight: 600; }
 label.grow { flex: 1; }

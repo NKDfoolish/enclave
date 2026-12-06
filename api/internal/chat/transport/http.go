@@ -93,15 +93,17 @@ type messageResponse struct {
 	Content   string             `json:"content"`
 	Citations []citationResponse `json:"citations"`
 	Grounded  bool               `json:"grounded"`
-	Hidden    bool               `json:"hidden"`
-	CreatedAt time.Time          `json:"created_at"`
+	// Support is "supported", "unsupported" or "unchecked" for answers, "" for questions.
+	Support   string    `json:"support"`
+	Hidden    bool      `json:"hidden"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // newMessageResponse converts a message into its JSON shape.
 func newMessageResponse(m domain.Message) messageResponse {
 	response := messageResponse{
 		ID: m.ID, Role: string(m.Role), Content: m.Content, Citations: newCitationResponses(m.Citations),
-		Grounded: m.Grounded, Hidden: m.Hidden, CreatedAt: m.CreatedAt,
+		Grounded: m.Grounded, Support: m.Support, Hidden: m.Hidden, CreatedAt: m.CreatedAt,
 	}
 	if m.Hidden {
 		response.Content = hiddenAnswer
@@ -260,6 +262,8 @@ func errorCode(err error) (code, message string) {
 		return "not_found", "not found"
 	case errors.Is(err, domain.ErrInvalidQuestion):
 		return "invalid_question", domain.ErrInvalidQuestion.Error()
+	case errors.Is(err, domain.ErrQuestionBlocked):
+		return "question_blocked", domain.ErrQuestionBlocked.Error()
 	case errors.Is(err, domain.ErrNoModelAllowed):
 		return "no_model_allowed", domain.ErrNoModelAllowed.Error()
 	case errors.Is(err, domain.ErrAnswerUnavailable), errors.Is(err, context.DeadlineExceeded):
@@ -278,6 +282,7 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 	status := map[string]int{
 		"not_found":          http.StatusNotFound,
 		"invalid_question":   http.StatusBadRequest,
+		"question_blocked":   http.StatusBadRequest,
 		"no_model_allowed":   http.StatusConflict,
 		"rate_limited":       http.StatusTooManyRequests,
 		"answer_unavailable": http.StatusServiceUnavailable,

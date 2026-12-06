@@ -88,9 +88,10 @@ sequenceDiagram
     API->>PG: caller's role (non-member → 404), conversation owned by caller (else 404)
     API->>API: trim the question, length limit (else 400 invalid_question)
     API->>PG: earlier messages, then which source documents the caller can read now (flow 43)
-    API->>API: leave out hidden answers, keep the last 10 visible messages as history
+    API->>API: leave out hidden answers and unanswered questions, keep the last 10 as history
     API->>PG: INSERT question, UPDATE conversation updated_at (and title from the first question)
     API->>RAG: gRPC Answer {workspace, visibilities for the role, question, history, request id}<br/>+ authorization: Bearer RAG service token
+    RAG->>GW: safety check of the question (flow 66), refused → 400 question_blocked
     RAG->>RAG: retrieve (flow 45)
     RAG-->>API: sources [{number, document, title, page, section, snippet}]
     API-->>B: 200 text/event-stream — event: sources
@@ -103,12 +104,13 @@ sequenceDiagram
             RAG-->>API: delta
             API-->>B: event: delta
         end
-        RAG-->>API: done {cited: [1, 3]}
+        RAG->>GW: groundedness check of the answer against its cited sources (flow 66)
+        RAG-->>API: done {cited: [1, 3], support}
     end
-    API->>PG: INSERT answer (citations = cited sources, grounded = cites any,<br/>source_document_ids = sources + documents behind the history) — even if the browser just left
+    API->>PG: INSERT answer (citations = cited sources, grounded = cites any, support,<br/>source_document_ids = sources + documents behind the history) — even if the browser just left
     API-->>B: event: done {message}
     alt RAG or gateway fails before the stream started
-        API-->>B: JSON error — 409 no_model_allowed (workspace allows no provider), 429 rate_limited<br/>+ Retry-After (flow 63) or 503 answer_unavailable
+        API-->>B: JSON error — 400 question_blocked (flow 66), 409 no_model_allowed (workspace allows<br/>no provider), 429 rate_limited + Retry-After (flow 63) or 503 answer_unavailable
     else fails after events were sent
         API-->>B: event: error {code[, retry_after_s]} — only the question is stored
     else browser closes mid-answer

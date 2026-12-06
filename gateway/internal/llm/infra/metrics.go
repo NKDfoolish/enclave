@@ -17,6 +17,7 @@ type Metrics struct {
 	firstToken  *prometheus.HistogramVec
 	fallbacks   *prometheus.CounterVec
 	rateLimited *prometheus.CounterVec
+	redactions  *prometheus.CounterVec
 }
 
 // NewMetrics creates the gateway's series and registers them with registry.
@@ -52,8 +53,12 @@ func NewMetrics(registry prometheus.Registerer) *Metrics {
 			Name: "gateway_rate_limited_total",
 			Help: "Requests refused because the workspace was over its rate limit.",
 		}, []string{"kind"}),
+		redactions: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gateway_pii_redactions_total",
+			Help: "Personal identifiers replaced with placeholders before content went to an external provider.",
+		}, []string{"kind"}),
 	}
-	registry.MustRegister(m.calls, m.tokens, m.cost, m.duration, m.firstToken, m.fallbacks, m.rateLimited)
+	registry.MustRegister(m.calls, m.tokens, m.cost, m.duration, m.firstToken, m.fallbacks, m.rateLimited, m.redactions)
 	return m
 }
 
@@ -78,4 +83,9 @@ func (m *Metrics) ObserveFallback(alias string) {
 // ObserveRateLimited counts a request refused by the rate limit.
 func (m *Metrics) ObserveRateLimited(kind domain.ModelKind) {
 	m.rateLimited.WithLabelValues(string(kind)).Inc()
+}
+
+// ObserveRedactions counts identifiers replaced before an external call.
+func (m *Metrics) ObserveRedactions(kind domain.ModelKind, count int) {
+	m.redactions.WithLabelValues(string(kind)).Add(float64(count))
 }

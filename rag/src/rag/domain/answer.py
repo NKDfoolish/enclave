@@ -81,9 +81,14 @@ def build_messages(question: str, sources: list[Source], history: list[Turn]) ->
     """
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     messages += [{"role": turn.role, "content": turn.content} for turn in history]
-    quoted = "\n\n".join(_quote(source) for source in sources)
+    quoted = quoted_sources(sources)
     messages.append({"role": "user", "content": f"Sources:\n\n{quoted}\n\nQuestion: {question}"})
     return messages
+
+
+def quoted_sources(sources: list[Source]) -> str:
+    """Return the sources as the model sees them: numbered <source> tags, one after another."""
+    return "\n\n".join(_quote(source) for source in sources)
 
 
 def _quote(source: Source) -> str:

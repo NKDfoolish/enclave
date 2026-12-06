@@ -35,10 +35,12 @@ type AISettingsChange struct {
 	ExternalProviders []string
 	// MCPClientsAllowed turns MCP access on or off; nil keeps the current value.
 	MCPClientsAllowed *bool
+	// RedactPII turns PII redaction for external providers on or off; nil keeps the current value.
+	RedactPII *bool
 }
 
 // UpdateAISettings replaces the list of external providers allowed to receive the workspace's
-// content and, when given, whether MCP clients may connect. An empty list sends everything back
+// content and, when given, whether MCP clients may connect and whether PII is redacted. An empty list sends everything back
 // to local providers only. The gateway and the MCP endpoints read the policy on every call, so
 // a removal takes effect on the next call.
 func (s *Service) UpdateAISettings(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID, change AISettingsChange) (domain.AISettings, error) {
@@ -58,9 +60,13 @@ func (s *Service) UpdateAISettings(ctx context.Context, caller authn.Principal, 
 	if err != nil {
 		return domain.AISettings{}, fmt.Errorf("load ai settings of workspace %s: %w", workspaceID, err)
 	}
-	next := domain.AISettings{ExternalProviders: providers, MCPClientsAllowed: current.MCPClientsAllowed}
+	next := current
+	next.ExternalProviders = providers
 	if change.MCPClientsAllowed != nil {
 		next.MCPClientsAllowed = *change.MCPClientsAllowed
+	}
+	if change.RedactPII != nil {
+		next.RedactPII = *change.RedactPII
 	}
 	settings, err := s.repo.SaveAISettings(ctx, workspaceID, next, caller.UserID)
 	if err != nil {

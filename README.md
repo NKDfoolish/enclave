@@ -97,6 +97,7 @@ evaluation and compares against `agent/eval/results/baseline.json`. Details:
 ```bash
 brew install ollama k6                                # once
 ollama pull llama3.2:3b && ollama pull nomic-embed-text
+ollama pull granite3-guardian:2b                      # safety model (guard-local, ADR 0012)
 ollama serve                                          # in its own terminal, only while needed
 make run-gateway                                      # :8090
 make bench-gateway                                    # latency the gateway adds (k6, fake provider)

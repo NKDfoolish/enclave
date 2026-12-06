@@ -76,7 +76,7 @@ func toEvent(resp *ragv1.AnswerResponse) (app.AnswerEvent, error) {
 		for _, number := range event.Done.GetCited() {
 			cited = append(cited, int(number))
 		}
-		return app.AnswerEvent{Kind: app.EventDone, Cited: cited}, nil
+		return app.AnswerEvent{Kind: app.EventDone, Cited: cited, Support: domain.ParseSupport(event.Done.GetSupport())}, nil
 	default:
 		return app.AnswerEvent{}, fmt.Errorf("rag returned an empty answer event")
 	}
@@ -90,6 +90,9 @@ func classify(err error) error {
 	}
 	if wait, ok := ragclient.RetryDelay(err); ok {
 		return fmt.Errorf("%w: %w", &domain.RateLimitedError{RetryAfter: wait}, err)
+	}
+	if ragclient.IsQuestionBlocked(err) {
+		return fmt.Errorf("%w: %w", domain.ErrQuestionBlocked, err)
 	}
 	switch status.Code(err) {
 	case codes.InvalidArgument:

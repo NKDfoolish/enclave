@@ -149,7 +149,7 @@ Other packages in `api/internal/`:
 | `authn` | The `Principal` (user ID, email) put in the request context by `RequireAuth`; shared by every context. |
 | `config` | Reads and validates every `API_*` setting at startup, reporting all problems at once. |
 | `diagnostics` | `/healthz` and the debug RAG ping. |
-| `ragclient` | gRPC client for `rag.v1.RagService` with the service token and deadlines (`Answer` streams; `Search` and `DocumentText` get a 30 s deadline). `RetryDelay` reads the `RetryInfo` detail of a `RESOURCE_EXHAUSTED` status, so `chat` and `mcpaccess` can answer 429 with `Retry-After` ([ADR 0010](adr/0010-rate-limit-errors.md)). |
+| `ragclient` | gRPC client for `rag.v1.RagService` with the service token and deadlines (`Answer` streams; `Search` and `DocumentText` get a 30 s deadline). `RetryDelay` reads the `RetryInfo` detail of a `RESOURCE_EXHAUSTED` status, so `chat` and `mcpaccess` can answer 429 with `Retry-After` ([ADR 0010](adr/0010-rate-limit-errors.md)). `IsQuestionBlocked` recognises the `ErrorInfo{QUESTION_BLOCKED}` of a question the safety check refused ([ADR 0012](adr/0012-guardrails.md)). |
 
 ## 3. Shared Go platform
 
@@ -180,7 +180,7 @@ flowchart LR
     subgraph gw ["gateway"]
         t["<b>transport</b><br/>ServiceAuth (Bearer)<br/>/v1/chat/completions (SSE or JSON)<br/>/v1/embeddings · /v1/models"]
         a["<b>app.Service</b><br/>validate → resolve alias → filter routes by policy<br/>→ rate limit → attempt route 1, 2, ...<br/>first-token timeout · usage accounting"]
-        d["<b>domain</b><br/>Catalog, Alias, Route, Provider, Price<br/>Policy, Chunk, Usage, ProviderError"]
+        d["<b>domain</b><br/>Catalog, Alias, Route, Provider, Price<br/>Policy, Chunk, Usage, ProviderError<br/>RedactPII"]
         subgraph infra ["infra"]
             oa["openai adapter<br/>net/http + SSE reader"]
             an["anthropic adapter<br/>official SDK"]
@@ -209,6 +209,14 @@ providers, never workspaces). Each provider attempt runs in a client span named 
 OpenTelemetry GenAI conventions (`chat llama3.2:3b`, attributes `gen_ai.*` and `enclave.*`).
 Providers inside Enclave get the trace headers; external ones get none
 (`telemetry.ExternalTransport`).
+
+Guardrails ([ADR 0012](adr/0012-guardrails.md)): `domain/redact.go` replaces e-mail addresses,
+card, ID and phone numbers with placeholders; `app.Service` applies it to an external route's
+copy of a chat or embedding request when `Policy.RedactsFor(provider)` (the workspace's
+`redact_pii`), and counts replacements with `Metrics.ObserveRedactions`. `ChatRequest` carries
+`Logprobs`/`TopLogprobs` and the `context` role, which the openai adapter passes through and
+the anthropic adapter refuses; that is what lets the safety model (`guard-local`) be called like
+any chat alias.
 
 The same openai adapter serves every OpenAI-compatible server, including Enclave's own vLLM
 servers (providers `vllm-chat`, `vllm-embed`). Their address comes from `base_url_env` when set
@@ -244,7 +252,7 @@ flowchart TB
         grpc["grpc_server.RagService<br/>Ping, Answer (stream),<br/>Search, DocumentText<br/>service-token check"]
     end
     subgraph app ["app"]
-        answerer["Answerer<br/>retrieve → number sources<br/>→ stream answer → cited numbers"]
+        answerer["Answerer<br/>check question → retrieve → number sources<br/>→ stream answer → cited numbers → check support"]
         indexer["Indexer.sync<br/>reconcile one document"]
         retriever["Retriever.passages<br/>embed → search → threshold<br/>→ Postgres re-check"]
         library["Library<br/>search, document_text<br/>(MCP tools)"]
@@ -253,6 +261,7 @@ flowchart TB
         dAns["answer.py<br/>Passage, Source, Turn,<br/>build_messages, cited_numbers"]
         dChunk["chunks.py<br/>Section, Chunk, chunk_sections"]
         dDoc["documents.py<br/>DocumentRecord, IndexState,<br/>ParseError, GatewayError"]
+        dSafe["safety.py, injection.py<br/>thresholds, QuestionBlockedError,<br/>looks_like_injection"]
     end
     subgraph infra ["infra"]
         gwc["gateway.Gateway<br/>OpenAI client → LLM Gateway"]
@@ -271,8 +280,9 @@ flowchart TB
     worker --> q
     worker --> indexer
     reindex --> q
-    answerer --> dAns
-    indexer --> dChunk & dDoc
+    answerer --> dAns & dSafe
+    indexer --> dChunk & dDoc & dSafe
+    answerer -->|"RiskScorer"| gwc
     answerer -->|"ChatModel"| gwc
     retriever -->|"Embedder"| gwc
     retriever -->|"PassageSearch"| vec
@@ -292,6 +302,13 @@ API's trace; `Answerer` adds `retrieve` and `generate` spans; `infra/gateway.py`
 answers and searches by outcome; `worker.py` counts document syncs and starts each message's
 span from the `traceparent` in the stream entry; `queue.BacklogCollector` reports the stream's
 waiting, pending and dead-letter counts on each scrape.
+
+Guardrails ([ADR 0012](adr/0012-guardrails.md)): `Answerer` takes an optional `RiskScorer`
+(`infra/gateway.py` `risk_probability`: one `guard-local` call, P(yes) from the top logprobs).
+`_check_question` raises `domain.safety.QuestionBlockedError`, which `grpc_server` turns into
+`INVALID_ARGUMENT` + `ErrorInfo{QUESTION_BLOCKED}`; `_support` adds `supported` / `unsupported` /
+`unchecked` to `AnswerDone`. `Indexer._chunks` sets `Chunk.suspected_injection` from
+`domain.injection.looks_like_injection`, and `VectorStore.search` excludes those points.
 
 ## 5a. MCP server
 
@@ -360,12 +377,13 @@ flowchart LR
 | Module | Purpose |
 |---|---|
 | `domain/actions.py` | The approval policy (`requires_approval`; unknown actions need approval) and `args_hash`, identical to Go's `ArgsHash`. |
+| `domain/safety.py` | The goal check's risks and thresholds (the same as the RAG service's). |
 | `domain/run.py` | Run statuses, `Limits`, and the error kinds: `RunFailedError` (ends the run), `TransientError` (stops it, resumable) and its `RateLimitedError`, which the graph's `RetryPolicy` retries first. |
 | `app/graph.py` | The graph: state schema, the nine steps, limit accounting, conditional edges to END. Declares `DocumentTools` and `ChatModel`. The MCP token lives in `RunContext` (runtime context, never checkpointed). |
 | `app/prompts.py` | One narrow prompt per model step. |
 | `app/runs.py` | One background `asyncio.Task` per executing run; derives a run's status from its checkpoint and from what this process knows (executing, cancelled). |
 | `infra/mcp_tools.py` | MCP client over streamable HTTP with the task's token; maps 401/403 to `RunFailedError`, a tool error saying "rate limit" to `RateLimitedError`, outages to `TransientError`. |
-| `infra/gateway.py` | Chat completions with the agent's gateway token; reads the cost header; 429 becomes `RateLimitedError`. |
+| `infra/gateway.py` | Chat completions with the agent's gateway token; reads the cost header; 429 becomes `RateLimitedError`. `risk_probability` calls the safety model (`guard-local`) for the goal check in `plan` ([ADR 0012](adr/0012-guardrails.md)). |
 | `infra/checkpoints.py` | Connection pool with `search_path=agent_checkpoints`; runs the library's `setup()`. |
 | `transport/http.py` | `/runs` API for the Core API (`runner.go` is its client). |
 | `app/metrics.py` | Prometheus counters: runs by the status they stopped in, steps by outcome, step duration. Every step runs in an `agent step <name>` span, every run in an `agent run` span. |

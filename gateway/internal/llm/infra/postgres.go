@@ -31,14 +31,14 @@ func NewPolicies(pool *pgxpool.Pool) *Policies {
 
 // Policy reads a workspace's AI settings; a workspace without a row allows no external providers.
 func (p *Policies) Policy(ctx context.Context, workspaceID uuid.UUID) (domain.Policy, error) {
-	external, err := p.queries.Policy(ctx, workspaceID)
+	row, err := p.queries.Policy(ctx, workspaceID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Policy{}, domain.ErrWorkspaceNotFound
 	}
 	if err != nil {
 		return domain.Policy{}, fmt.Errorf("select ai settings: %w", err)
 	}
-	return domain.NewPolicy(external), nil
+	return domain.Policy{AllowedExternal: row.ExternalProviders, RedactPII: row.RedactPii}, nil
 }
 
 // UsageRecorder writes llm_usage rows.

@@ -1,10 +1,12 @@
 """Answering a question from the documents the caller may read.
 
+0. Ask the safety model whether the question is a jailbreak attempt or harmful; refuse it if so.
 1. Embed the question (with the previous question, for follow-ups).
 2. Search the workspace's chunks, filtered by the visibilities the Core API passed.
 3. Check every hit against Postgres; drop documents that were deleted or unshared since.
 4. Without relevant passages, say so without calling a model.
 5. Otherwise stream the model's answer and report which sources it cited.
+6. Ask the safety model whether the answer is supported by the sources it cited from.
 
 Access is never decided by the model: it only ever sees passages that passed steps 2 and 3.
 """
@@ -25,7 +27,18 @@ from rag.domain.answer import (
     cited_numbers,
     not_enough_information,
     number_sources,
+    quoted_sources,
     retrieval_query,
+)
+from rag.domain.documents import GatewayError
+from rag.domain.safety import (
+    GROUNDEDNESS,
+    QUESTION_RISK_THRESHOLDS,
+    UNCHECKED,
+    QuestionBlockedError,
+    RiskVerdict,
+    blocking_risk,
+    support,
 )
 
 log = logging.getLogger("rag.answering")
@@ -54,6 +67,15 @@ class ChatModel(Protocol):
         self, messages: list[dict], workspace_id: str, request_id: str = ""
     ) -> Iterator[str]:
         """Yield the answer to messages piece by piece as it is generated."""
+
+
+class RiskScorer(Protocol):
+    """Asks a safety model how likely some messages are to carry a risk."""
+
+    def risk_probability(
+        self, risk: str, messages: list[dict], workspace_id: str, request_id: str = ""
+    ) -> float:
+        """Return the probability, from 0 to 1, that messages carry risk."""
 
 
 class PassageSearch(Protocol):
@@ -158,9 +180,13 @@ class AnswerText:
 
 @dataclass(frozen=True)
 class AnswerDone:
-    """The end of the answer, with the source numbers it actually cited."""
+    """The end of the answer: the source numbers it cited, and whether the sources support it.
+
+    support is SUPPORTED, UNSUPPORTED or UNCHECKED (rag.domain.safety).
+    """
 
     cited: list[int]
+    support: str = UNCHECKED
 
 
 AnswerEvent = SourcesFound | AnswerText | AnswerDone
@@ -183,17 +209,22 @@ class Answerer:
         access: AccessCheck,
         top_k: int,
         min_score: float,
+        guard: RiskScorer | None = None,
     ):
         self._chat = chat
+        self._guard = guard
         self._retriever = Retriever(embedder, search, access, min_score)
         self._top_k = top_k
 
     def answer(self, question: Question) -> Iterator[AnswerEvent]:
         """Yield SourcesFound, then AnswerText pieces, then AnswerDone.
 
+        Raises QuestionBlockedError before any event when the safety model refuses the question,
+        and GatewayError when it cannot be asked: an unchecked question is not answered.
         Stopping the iteration early (the caller hung up) closes the model stream.
         """
         _validate(question)
+        self._check_question(question)
         sources = self.retrieve(question)
         yield SourcesFound(sources)
 
@@ -214,7 +245,7 @@ class Answerer:
             cited = cited_numbers("".join(answer), len(sources))
             span.set_attribute("enclave.sources", len(sources))
             span.set_attribute("enclave.cited", len(cited))
-        yield AnswerDone(cited)
+        yield AnswerDone(cited, self._support(question, sources, "".join(answer), cited))
 
     def retrieve(self, question: Question) -> list[Source]:
         """Return the top passages the caller may read, numbered, most relevant first."""
@@ -224,6 +255,56 @@ class Answerer:
         )
         titles = {f.passage.document_id: f.title for f in found}
         return number_sources([f.passage for f in found], titles)
+
+    def _check_question(self, question: Question) -> None:
+        """Raise QuestionBlockedError if the safety model finds the question too risky."""
+        if self._guard is None:
+            return
+        with tracer.start_as_current_span("guard question") as span:
+            message = [{"role": "user", "content": question.text}]
+            verdicts = [
+                RiskVerdict(
+                    risk,
+                    self._guard.risk_probability(
+                        risk, message, question.workspace_id, question.request_id
+                    ),
+                )
+                for risk in QUESTION_RISK_THRESHOLDS
+            ]
+            for verdict in verdicts:
+                span.set_attribute(f"enclave.guard.{verdict.risk}", round(verdict.probability, 3))
+            blocked = blocking_risk(verdicts)
+        if blocked is not None:
+            raise QuestionBlockedError(blocked.risk, blocked.probability)
+
+    def _support(
+        self, question: Question, sources: list[Source], answer: str, cited: list[int]
+    ) -> str:
+        """Return whether the cited sources support the answer, or UNCHECKED.
+
+        Fails open: the answer has already been shown, so a safety model that cannot be reached
+        leaves it unchecked instead of failing the whole answer.
+        """
+        if self._guard is None or not cited:
+            return UNCHECKED
+        context = quoted_sources([source for source in sources if source.number in cited])
+        # The safety model judges the last two turns (context, answer). The question goes first
+        # because the gateway accepts no chat request without a user turn.
+        messages = [
+            {"role": "user", "content": question.text},
+            {"role": "context", "content": context},
+            {"role": "assistant", "content": answer},
+        ]
+        with tracer.start_as_current_span("guard answer") as span:
+            try:
+                probability = self._guard.risk_probability(
+                    GROUNDEDNESS, messages, question.workspace_id, question.request_id
+                )
+            except GatewayError as exc:
+                log.warning("groundedness check skipped: %s", exc)
+                return UNCHECKED
+            span.set_attribute("enclave.guard.groundedness", round(probability, 3))
+        return support(probability)
 
 
 def _validate(question: Question) -> None:

@@ -65,6 +65,11 @@
       ]
     },
     {
+      "alias": "guard-local",
+      "kind": "chat",
+      "routes": [{ "provider": "ollama", "model": "granite3-guardian:2b" }]
+    },
+    {
       "alias": "embed-local",
       "kind": "embedding",
       "routes": [

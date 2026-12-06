@@ -36,6 +36,10 @@ SYNCS = Counter(
     "Documents handled by the worker, by outcome (the Indexer's result, or retry / dead_letter).",
     ["outcome"],
 )
+SUSPECTED_CHUNKS = Counter(
+    "rag_suspected_injection_chunks_total",
+    "Chunks indexed but kept out of search because they address an AI reader with instructions.",
+)
 SYNC_SECONDS = Histogram(
     "rag_document_sync_duration_seconds",
     "Time to bring one document's index in line: download, parse, embed and write.",
@@ -69,6 +73,7 @@ def handle(indexer: Indexer, queue: IngestQueue, message: Message) -> None:
             )
         return
     SYNCS.labels(result.outcome).inc()
+    SUSPECTED_CHUNKS.inc(result.suspected_injection)
     log.info("document %s: %s", message.document_id, result.outcome)
     queue.ack(message)
 

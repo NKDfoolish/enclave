@@ -61,6 +61,9 @@ class VectorStore:
         self._client.create_payload_index(
             self.collection, "chunk_index", field_schema=models.PayloadSchemaType.INTEGER
         )
+        self._client.create_payload_index(
+            self.collection, "suspected_injection", field_schema=models.PayloadSchemaType.BOOL
+        )
 
     def replace_document(
         self,
@@ -86,6 +89,7 @@ class VectorStore:
                     "text": chunk.text,
                     "page": chunk.page,
                     "heading": chunk.heading,
+                    "suspected_injection": chunk.suspected_injection,
                 },
             )
             for chunk, vector in zip(chunks, vectors, strict=True)
@@ -144,7 +148,13 @@ class VectorStore:
                     models.FieldCondition(
                         key="visibility", match=models.MatchAny(any=visibilities)
                     ),
-                ]
+                ],
+                # Chunks indexed before the flag existed have no such field and still match.
+                must_not=[
+                    models.FieldCondition(
+                        key="suspected_injection", match=models.MatchValue(value=True)
+                    )
+                ],
             ),
             limit=limit,
             with_payload=True,

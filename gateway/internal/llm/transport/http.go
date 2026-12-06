@@ -86,6 +86,8 @@ type chatCompletionRequest struct {
 	ResponseFormat *struct {
 		Type string `json:"type"`
 	} `json:"response_format"`
+	Logprobs    bool `json:"logprobs"`
+	TopLogprobs int  `json:"top_logprobs"`
 }
 
 // chatCompletions handles POST /v1/chat/completions, streamed or not.
@@ -100,7 +102,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req := domain.ChatRequest{Model: body.Model, MaxTokens: body.MaxTokens, Temperature: body.Temperature, TopP: body.TopP}
+	req := domain.ChatRequest{
+		Model: body.Model, MaxTokens: body.MaxTokens, Temperature: body.Temperature, TopP: body.TopP,
+		Logprobs: body.Logprobs, TopLogprobs: body.TopLogprobs,
+	}
 	if body.ResponseFormat != nil {
 		switch body.ResponseFormat.Type {
 		case "text":
@@ -129,7 +134,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		if out.usage != nil {
 			w.Header().Set(costHeader, strconv.FormatInt(out.route.Price.Cost(*out.usage), 10))
 		}
-		httpserver.WriteJSON(w, http.StatusOK, completion.message(out.text, out.finish, out.usage))
+		httpserver.WriteJSON(w, http.StatusOK, completion.message(out.text, out.finish, out.usage, out.logprobs))
 		return
 	}
 
@@ -153,10 +158,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 
 // collectOutput gathers a whole answer for a non-streaming response.
 type collectOutput struct {
-	route  domain.Route
-	text   []byte
-	finish domain.FinishReason
-	usage  *domain.Usage
+	route    domain.Route
+	text     []byte
+	finish   domain.FinishReason
+	usage    *domain.Usage
+	logprobs []domain.TokenLogprob
 }
 
 // Begin records the route that will answer.
@@ -168,6 +174,7 @@ func (o *collectOutput) Begin(route domain.Route) error {
 // Write collects a chunk for the single response sent at the end.
 func (o *collectOutput) Write(chunk domain.Chunk) error {
 	o.text = append(o.text, chunk.Content...)
+	o.logprobs = append(o.logprobs, chunk.Logprobs...)
 	if chunk.FinishReason != "" {
 		o.finish = chunk.FinishReason
 	}

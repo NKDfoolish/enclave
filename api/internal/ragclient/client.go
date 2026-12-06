@@ -29,6 +29,12 @@ const DefaultToolTimeout = 30 * time.Second
 // can think for a minute before writing.
 const DefaultAnswerTimeout = 3 * time.Minute
 
+// The google.rpc.ErrorInfo the RAG service attaches to a question its safety check refused.
+const (
+	errorDomain           = "rag.enclave"
+	questionBlockedReason = "QUESTION_BLOCKED"
+)
+
 // Client calls the RAG service with the Core API's service token.
 type Client struct {
 	serviceToken  string
@@ -129,6 +135,21 @@ func RetryDelay(err error) (time.Duration, bool) {
 		}
 	}
 	return time.Second, true
+}
+
+// IsQuestionBlocked reports whether err is the RAG service refusing a question after its safety
+// check: INVALID_ARGUMENT with a google.rpc.ErrorInfo of reason QUESTION_BLOCKED.
+func IsQuestionBlocked(err error) bool {
+	st, ok := status.FromError(err)
+	if !ok || st.Code() != codes.InvalidArgument {
+		return false
+	}
+	for _, detail := range st.Details() {
+		if info, ok := detail.(*errdetails.ErrorInfo); ok && info.GetReason() == questionBlockedReason && info.GetDomain() == errorDomain {
+			return true
+		}
+	}
+	return false
 }
 
 // DocumentText returns the extracted text of the document in req.

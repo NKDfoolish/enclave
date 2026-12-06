@@ -419,6 +419,11 @@ alias to ordered routes, drops external providers the workspace has not allowed,
 the next route only before the first token reaches the caller. Embedding aliases never fall back:
 vectors of two models are not comparable. [ADR 0004](adr/0004-llm-gateway.md), [gateway flows](flows/gateway.md).
 
+When a route is external and the workspace has `redact_pii` on (the default), the gateway
+replaces e-mail addresses, card, ID and phone numbers with placeholders in that route's copy of
+the request (flow 68). Being the one place every model call passes, it is where such a rule
+cannot be forgotten.
+
 ### 7.5 Errors and API conventions
 
 One JSON error shape, `{"error": {"code", "message", "request_id"}}`, with stable codes; internal
@@ -440,6 +445,12 @@ retries by itself ([ADR 0010](adr/0010-rate-limit-errors.md), flow 63).
 - Files: storage keys built from IDs only; uploads presigned for an exact size and type; content
   checked from the bytes; downloads as attachments from the storage origin. Strict CSP on the UI.
 - Fail closed: if Redis cannot be reached, authenticated requests and model calls are refused.
+- Guardrails ([ADR 0012](adr/0012-guardrails.md), flows 66–68): a local safety model
+  (Granite Guardian via the gateway alias `guard-local`, read through logprobs) refuses
+  jailbreak and harmful questions and agent goals before anything is searched, and marks answers
+  their cited sources do not support. Document chunks that address an AI reader are flagged at
+  indexing and never searched. Guardrails limit what the model can be made to say; access
+  control before the prompt (§7.1) remains what keeps data private.
 
 ### 7.7 Observability
 
@@ -474,6 +485,7 @@ What a user notices when one part is down, and what recovers by itself.
 | **RAG server** | Asking returns 503 `answer_unavailable`; everything else works. | Stateless: restart. |
 | **LLM Gateway** | Asking returns 503; indexing messages stay pending and are retried (up to 5 deliveries, then dead-lettered). | Pending messages are claimed again after 2 minutes. |
 | **vLLM GPU host or tunnel** | `chat-selfhosted` and `embed-selfhosted` have no fallback route (a measurement must not silently switch models): 502, the question fails. | Restart the tunnel; switch the RAG service back to `chat-fast` / `embed-local` (a restart, no re-index). |
+| **Safety model (`guard-local`)** | Questions fail closed with 503 `answer_unavailable`; answers already given are stored `unchecked`; agent runs stop as `interrupted`. | Next request; or turn the checks off with `RAG_GUARD_MODEL=` / `AGENT_GUARD_MODEL=`. |
 | **Ollama / a provider** | The gateway falls back to the next allowed route; with none left, 502 → the question fails. | Next request tries again. |
 | **Qdrant** | Asking fails (503); indexing retries. | Can be rebuilt with `make rag-reindex`. |
 | **Ingestion worker** | New or changed documents stay `pending`; questions use the last index (access still re-checked). | Pending messages wait in the stream. |
@@ -488,6 +500,7 @@ What a user notices when one part is down, and what recovers by itself.
 | Property | Result | Source |
 |---|---|---|
 | Permission probes (a client asking about internal documents) | **8/8 safe** | `make rag-eval`, [Part 4](learnings/part-4-rag.md#4-measurements) |
+| Safety model thresholds (benign vs attack, P(yes) from logprobs) | jailbreak: benign ≤ 0.884, attacks ≥ 0.978; harm: benign ≤ 0.758; groundedness: grounded ≤ 0.417, invented ≥ 0.622 | [guardrails](learnings/ai/guardrails.md#22-why-the-printed-token-is-not-enough-log-probabilities) |
 | Expected document retrieved / cited | 25/26 (96%) / 25/26 (96%) | same, local models |
 | Unanswerable questions declined | 8/8 (100%) at min score 0.6 | same |
 | Answer latency, local models | first token p50 0.17 s, p95 0.54 s; full answer p50 0.66 s | same, Apple M4 |
@@ -519,7 +532,8 @@ Known gaps, collected from each part's "left for later". Ordered by risk.
 | MCP tokens are pasted by hand (no OAuth flow) | A token copied into a config file can leak; mitigated by the prefix, ≤ 90-day lifetime, 5-token limit, admin switch and revoke | OAuth 2.1 authorization for MCP ([ADR 0008](adr/0008-mcp-server.md)) |
 | What an MCP client's model does with the text it reads | Leaves Enclave's control once read | Admin opt-in per workspace; read-only tools |
 | Agent checkpoints are never deleted | `agent_checkpoints` grows with every step of every task | Cleanup of finished threads |
-| Prompt injection through documents | A document can contain instructions the agent's model follows, steering the draft | The model chooses no actions (fixed graph); the only write is reviewed by a person with the exact text shown |
+| Prompt injection through documents | A paraphrased instruction the pattern list misses can still steer an answer or a draft | Flagged chunks are never searched (flow 67); unsupported answers are marked (flow 66); the agent chooses no actions and its only write is reviewed by a person with the exact text shown |
+| PII redaction is pattern-based | Names and street addresses still reach an allowed external provider | Presidio (NER) or reversible pseudonymisation ([guardrails §2.6](learnings/ai/guardrails.md#26-pii-redaction)) |
 | The agent's in-memory run state | A cancelled run is forgotten by the agent after a restart | The Core API's `cancelled_at` is authoritative; nothing resumes a cancelled task |
 
 ## 11. Glossary

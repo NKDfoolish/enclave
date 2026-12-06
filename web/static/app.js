@@ -489,6 +489,8 @@ async function loadAISettings(isAdmin) {
     label.append(checkbox, ` ${provider}`);
     options.append(label);
   }
+  $("ai-redact-pii").checked = settings.redact_pii;
+  $("ai-redact-pii").disabled = !isAdmin;
   $("ai-mcp-allowed").checked = settings.mcp_clients_allowed;
   $("ai-mcp-allowed").disabled = !isAdmin;
   $("ai-settings-save").hidden = !isAdmin;
@@ -503,6 +505,7 @@ $("ai-settings-form").addEventListener("submit", (event) => {
     await api("PUT", `/v1/workspaces/${currentWorkspace.id}/ai-settings`, {
       external_providers: providers,
       mcp_clients_allowed: mcpAllowed,
+      redact_pii: $("ai-redact-pii").checked,
     });
     const models = providers.length ? `Allowed: ${providers.join(", ")}.` : "Only local models are allowed.";
     notify(`${models} MCP clients ${mcpAllowed ? "allowed" : "not allowed"}.`);
@@ -651,6 +654,10 @@ function messageNode(message) {
   const text = element("p", message.content, message.hidden ? "muted" : "");
   node.append(text);
   node.append(citationList(message.citations ?? []));
+  if (message.support === "unsupported" && !message.hidden) {
+    // The safety model could not find this answer's claims in the sources it cites.
+    node.append(element("p", "Check this answer: its sources may not say this.", "warning-text"));
+  }
   return node;
 }
 

@@ -25,10 +25,15 @@ logger = logging.getLogger("agent")
 async def serve(config: agent_config.Config) -> None:
     """Serve the HTTP API until stopped; executing runs are cancelled and resume later."""
     gateway = Gateway(
-        config.gateway_url, config.gateway_token, config.chat_model, config.max_answer_tokens
+        config.gateway_url,
+        config.gateway_token,
+        config.chat_model,
+        config.max_answer_tokens,
+        guard_model=config.guard_model,
     )
     async with open_checkpointer(config.database_url) as checkpointer:
-        graph = build_graph(gateway, config.limits, checkpointer)
+        guard = gateway if config.guard_model else None
+        graph = build_graph(gateway, config.limits, checkpointer, guard=guard)
         runs = Runs(graph, lambda token: McpTools(config.mcp_url, token), config.limits)
         app = create_app(runs, config.service_token)
         # A server span per request, continuing the Core API's trace; health checks are left out.

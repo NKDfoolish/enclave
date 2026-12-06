@@ -25,6 +25,9 @@ func TestAISettings(t *testing.T) {
 		if body["updated_at"] != nil {
 			t.Fatalf("updated_at = %v, want null for the default", body["updated_at"])
 		}
+		if body["redact_pii"] != true {
+			t.Fatalf("redact_pii = %v, want on by default", body["redact_pii"])
+		}
 		if got := body["available_external_providers"].([]any); len(got) != 3 {
 			t.Fatalf("available_external_providers = %v", got)
 		}
@@ -41,6 +44,19 @@ func TestAISettings(t *testing.T) {
 		}
 		if body["updated_at"] == nil {
 			t.Fatal("updated_at must be set once an admin saved the settings")
+		}
+	})
+
+	t.Run("redaction can be turned off and an omitted field keeps its value", func(t *testing.T) {
+		status, body := admin.do(http.MethodPut, path, map[string]any{"external_providers": []string{"nvidia"}, "redact_pii": false})
+		wantStatus(t, "turn redaction off", status, http.StatusOK, body)
+		if body["redact_pii"] != false {
+			t.Fatalf("redact_pii = %v", body["redact_pii"])
+		}
+		status, body = admin.do(http.MethodPut, path, map[string]any{"external_providers": []string{"anthropic", "nvidia"}})
+		wantStatus(t, "change providers only", status, http.StatusOK, body)
+		if body["redact_pii"] != false {
+			t.Fatalf("redact_pii = %v; an omitted field must keep its value", body["redact_pii"])
 		}
 	})
 

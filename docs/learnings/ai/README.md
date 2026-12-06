@@ -1,0 +1,10 @@
+# AI engineering deep dives
+
+One page per technique Enclave uses around its models (the models themselves are in Parts 3–7).
+Each page has the same parts as the [infrastructure deep dives](../infrastructure/README.md):
+what it is, how it works inside, how Enclave uses it, other features, alternatives, how to look
+inside it, pitfalls, and questions to test yourself.
+
+| Page | Technique | Used for |
+|---|---|---|
+| [guardrails.md](guardrails.md) | Safety classifiers (Granite Guardian), logprob thresholds, prompt injection, groundedness, PII redaction | refusing attacks, flagging poisoned documents, warning on unsupported answers, keeping personal data inside |

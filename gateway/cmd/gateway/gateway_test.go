@@ -506,3 +506,98 @@ func TestEmbeddings(t *testing.T) {
 		}
 	})
 }
+
+func TestLogprobsAndContextRoleReachTheProvider(t *testing.T) {
+	env := newTestEnv(t, 20)
+	workspace := env.newWorkspace(t)
+	var forwarded struct {
+		Logprobs    bool `json:"logprobs"`
+		TopLogprobs int  `json:"top_logprobs"`
+		Messages    []struct{ Role, Content string }
+	}
+	env.local.set(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&forwarded)
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeEvent(w, `{"choices":[{"delta":{"content":"No"},"logprobs":{"content":[{"token":"No","logprob":-0.1,"top_logprobs":[{"token":"No","logprob":-0.1},{"token":"Yes","logprob":-2.4}]}]},"finish_reason":"stop"}]}`)
+		writeEvent(w, "[DONE]")
+	})
+	body := chatBody("chat-local-first", false)
+	body["logprobs"] = true
+	body["top_logprobs"] = 2
+	body["messages"] = []map[string]string{
+		{"role": "system", "content": "groundedness"},
+		{"role": "user", "content": "When is the review?"},
+		{"role": "context", "content": "The review is in March."},
+		{"role": "assistant", "content": "The review is in May."},
+	}
+
+	status, _, got := env.sendJSON(t, request{path: "/v1/chat/completions", body: body, workspace: workspace, token: serviceToken})
+	if status != http.StatusOK {
+		t.Fatalf("status %d body %v", status, got)
+	}
+	if !forwarded.Logprobs || forwarded.TopLogprobs != 2 || forwarded.Messages[2].Role != "context" {
+		t.Fatalf("provider got %+v", forwarded)
+	}
+	choice := got["choices"].([]any)[0].(map[string]any)
+	content := choice["logprobs"].(map[string]any)["content"].([]any)
+	top := content[0].(map[string]any)["top_logprobs"].([]any)
+	if len(content) != 1 || len(top) != 2 || top[1].(map[string]any)["token"] != "Yes" {
+		t.Fatalf("logprobs = %v", choice["logprobs"])
+	}
+
+	t.Run("top_logprobs without logprobs is invalid", func(t *testing.T) {
+		body := chatBody("chat-local-first", false)
+		body["top_logprobs"] = 2
+		status, _, _ := env.sendJSON(t, request{path: "/v1/chat/completions", body: body, workspace: workspace, token: serviceToken})
+		if status != http.StatusBadRequest {
+			t.Fatalf("status %d, want 400", status)
+		}
+	})
+}
+
+func TestPIIIsRedactedOnlyForExternalProviders(t *testing.T) {
+	env := newTestEnv(t, 20)
+	// recordPrompt answers and keeps the last user message the provider received.
+	var mu sync.Mutex
+	prompts := map[string]string{}
+	recordPrompt := func(name string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			var body struct{ Messages []struct{ Content string } }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			prompts[name] = body.Messages[len(body.Messages)-1].Content
+			mu.Unlock()
+			streamWords("ok")(w, r)
+		}
+	}
+	env.local.set(recordPrompt("local"))
+	env.cloud.set(recordPrompt("cloud"))
+	body := chatBody("chat-cloud-first", false)
+	body["messages"] = []map[string]string{{"role": "user", "content": "Reply to an.nguyen@example.com, phone 0912 345 678."}}
+
+	workspace := env.newWorkspace(t, "cloud")
+	if status, _, got := env.sendJSON(t, request{path: "/v1/chat/completions", body: body, workspace: workspace, token: serviceToken}); status != http.StatusOK {
+		t.Fatalf("status %d body %v", status, got)
+	}
+	if prompts["cloud"] != "Reply to [EMAIL], phone [PHONE]." {
+		t.Fatalf("external provider got %q", prompts["cloud"])
+	}
+
+	t.Run("providers inside Enclave get the original", func(t *testing.T) {
+		local := env.newWorkspace(t)
+		env.sendJSON(t, request{path: "/v1/chat/completions", body: body, workspace: local, token: serviceToken})
+		if prompts["local"] != "Reply to an.nguyen@example.com, phone 0912 345 678." {
+			t.Fatalf("local provider got %q", prompts["local"])
+		}
+	})
+
+	t.Run("an admin can turn redaction off", func(t *testing.T) {
+		if _, err := env.pool.Exec(context.Background(), `UPDATE workspace_ai_settings SET redact_pii = false WHERE workspace_id = $1`, workspace); err != nil {
+			t.Fatal(err)
+		}
+		env.sendJSON(t, request{path: "/v1/chat/completions", body: body, workspace: workspace, token: serviceToken})
+		if prompts["cloud"] != "Reply to an.nguyen@example.com, phone 0912 345 678." {
+			t.Fatalf("external provider got %q", prompts["cloud"])
+		}
+	})
+}

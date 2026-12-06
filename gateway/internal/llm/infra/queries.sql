@@ -1,7 +1,8 @@
--- LEFT JOIN: a workspace without settings exists but allows no external provider; a missing
--- workspace returns no row at all.
+-- LEFT JOIN: a workspace without settings exists but allows no external provider (and would
+-- redact, the column's default); a missing workspace returns no row at all.
 -- name: Policy :one
-SELECT coalesce(s.external_providers, '{}')::text[] AS external_providers
+SELECT coalesce(s.external_providers, '{}')::text[] AS external_providers,
+       coalesce(s.redact_pii, true)::boolean AS redact_pii
 FROM workspaces w
 LEFT JOIN workspace_ai_settings s ON s.workspace_id = w.id
 WHERE w.id = $1;

@@ -56,11 +56,32 @@ type Message struct {
 	Citations         []Citation
 	SourceDocumentIDs []uuid.UUID
 	// Grounded is true when the answer cites at least one source.
-	Grounded  bool
+	Grounded bool
+	// Support is a safety model's verdict on whether the cited sources back the answer:
+	// SupportSupported, SupportUnsupported, SupportUnchecked; empty for questions.
+	Support   string
 	CreatedAt time.Time
 	// Hidden is set when the reader can no longer read a document the answer cites. The
 	// answer may quote that document, so its text must not be shown or sent to the model.
 	Hidden bool
+}
+
+// Answer support verdicts, as the RAG service reports them.
+const (
+	SupportSupported   = "supported"
+	SupportUnsupported = "unsupported"
+	SupportUnchecked   = "unchecked"
+)
+
+// ParseSupport returns the verdict, or SupportUnchecked for anything unknown (an older RAG
+// service sends none).
+func ParseSupport(raw string) string {
+	switch raw {
+	case SupportSupported, SupportUnsupported:
+		return raw
+	default:
+		return SupportUnchecked
+	}
 }
 
 // HideUnreadable marks every answer that cites a document not in readable.
@@ -118,6 +139,9 @@ var (
 	// others cannot be probed.
 	ErrNotFound        = errors.New("conversation not found")
 	ErrInvalidQuestion = errors.New("question must be 1-4000 characters")
+	// ErrQuestionBlocked: the safety check took the question for a jailbreak attempt or a
+	// harmful request. Nothing was searched and no model answered.
+	ErrQuestionBlocked = errors.New("this question was refused by the safety check; rephrase it as a question about your documents")
 	// ErrAnswerUnavailable: the RAG service, the gateway or every model is unavailable.
 	ErrAnswerUnavailable = errors.New("answering is unavailable right now")
 	// ErrNoModelAllowed: the workspace's AI settings allow no provider for the configured

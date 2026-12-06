@@ -71,6 +71,8 @@ type chatRequest struct {
 	Temperature    *float64        `json:"temperature,omitempty"`
 	TopP           *float64        `json:"top_p,omitempty"`
 	ResponseFormat *responseFormat `json:"response_format,omitempty"`
+	Logprobs       bool            `json:"logprobs,omitempty"`
+	TopLogprobs    int             `json:"top_logprobs,omitempty"`
 }
 
 type responseFormat struct {
@@ -87,6 +89,8 @@ func (c *Client) StreamChat(ctx context.Context, model string, req domain.ChatRe
 		MaxTokens:   req.MaxTokens,
 		Temperature: req.Temperature,
 		TopP:        req.TopP,
+		Logprobs:    req.Logprobs,
+		TopLogprobs: req.TopLogprobs,
 	}
 	if req.JSONOutput {
 		body.ResponseFormat = &responseFormat{Type: "json_object"}

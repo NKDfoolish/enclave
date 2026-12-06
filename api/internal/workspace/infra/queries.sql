@@ -91,15 +91,16 @@ WHERE workspace_id = $1 AND id = $2 AND accepted_at IS NULL AND revoked_at IS NU
 
 -- A workspace without a row uses the default: no external providers.
 -- name: AISettings :one
-SELECT external_providers, mcp_clients_allowed, updated_at
+SELECT external_providers, mcp_clients_allowed, redact_pii, updated_at
 FROM workspace_ai_settings WHERE workspace_id = $1;
 
 -- name: SaveAISettings :one
-INSERT INTO workspace_ai_settings (workspace_id, external_providers, mcp_clients_allowed, updated_by)
-VALUES ($1, $2, $3, $4)
+INSERT INTO workspace_ai_settings (workspace_id, external_providers, mcp_clients_allowed, redact_pii, updated_by)
+VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (workspace_id) DO UPDATE
 SET external_providers = EXCLUDED.external_providers,
     mcp_clients_allowed = EXCLUDED.mcp_clients_allowed,
+    redact_pii = EXCLUDED.redact_pii,
     updated_by = EXCLUDED.updated_by,
     updated_at = now()
-RETURNING external_providers, mcp_clients_allowed, updated_at;
+RETURNING external_providers, mcp_clients_allowed, redact_pii, updated_at;
