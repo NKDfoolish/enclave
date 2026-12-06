@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -13,20 +12,29 @@ import (
 	"enclave/api/internal/workspace/infra/db"
 )
 
-// AISettings returns the workspace's AI policy. A workspace without a row uses the default:
-// no external providers, no MCP clients, PII redacted.
+// AISettings returns the workspace's AI policy with this month's spend. A workspace without a
+// row uses the default: no external providers, no MCP clients, PII redacted, no budget.
 func (r *Repository) AISettings(ctx context.Context, workspaceID uuid.UUID) (domain.AISettings, error) {
+	spent, err := r.queries.SpentThisMonth(ctx, workspaceID)
+	if err != nil {
+		return domain.AISettings{}, fmt.Errorf("sum this month's llm usage: %w", err)
+	}
 	row, err := r.queries.AISettings(ctx, workspaceID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.DefaultAISettings(), nil
+		settings := domain.DefaultAISettings()
+		settings.SpentThisMonthMicroUSD = spent
+		return settings, nil
 	}
 	if err != nil {
 		return domain.AISettings{}, fmt.Errorf("select ai settings: %w", err)
 	}
-	return newAISettings(row.ExternalProviders, row.McpClientsAllowed, row.RedactPii, row.UpdatedAt), nil
+	settings := newAISettings(row)
+	settings.SpentThisMonthMicroUSD = spent
+	return settings, nil
 }
 
-// SaveAISettings creates or replaces the workspace's AI policy.
+// SaveAISettings creates or replaces the workspace's AI policy. The result's spend is zero:
+// the caller keeps the spend it loaded.
 func (r *Repository) SaveAISettings(ctx context.Context, workspaceID uuid.UUID, settings domain.AISettings, updatedBy uuid.UUID) (domain.AISettings, error) {
 	names := make([]string, len(settings.ExternalProviders))
 	for i, provider := range settings.ExternalProviders {
@@ -34,28 +42,31 @@ func (r *Repository) SaveAISettings(ctx context.Context, workspaceID uuid.UUID, 
 	}
 
 	saved, err := r.queries.SaveAISettings(ctx, db.SaveAISettingsParams{
-		WorkspaceID:       workspaceID,
-		ExternalProviders: names,
-		McpClientsAllowed: settings.MCPClientsAllowed,
-		RedactPii:         settings.RedactPII,
-		UpdatedBy:         &updatedBy,
+		WorkspaceID:           workspaceID,
+		ExternalProviders:     names,
+		McpClientsAllowed:     settings.MCPClientsAllowed,
+		RedactPii:             settings.RedactPII,
+		MonthlyBudgetMicrousd: settings.MonthlyBudgetMicroUSD,
+		UpdatedBy:             &updatedBy,
 	})
 	if err != nil {
 		return domain.AISettings{}, fmt.Errorf("upsert ai settings: %w", err)
 	}
-	return newAISettings(saved.ExternalProviders, saved.McpClientsAllowed, saved.RedactPii, saved.UpdatedAt), nil
+	// Both queries return the same columns, so the rows convert.
+	return newAISettings(db.AISettingsRow(saved)), nil
 }
 
 // newAISettings builds domain.AISettings from the stored columns.
-func newAISettings(names []string, mcpClientsAllowed, redactPII bool, updatedAt time.Time) domain.AISettings {
-	providers := make([]domain.ExternalProvider, len(names))
-	for i, name := range names {
+func newAISettings(row db.AISettingsRow) domain.AISettings {
+	providers := make([]domain.ExternalProvider, len(row.ExternalProviders))
+	for i, name := range row.ExternalProviders {
 		providers[i] = domain.ExternalProvider(name)
 	}
 	return domain.AISettings{
-		ExternalProviders: providers,
-		MCPClientsAllowed: mcpClientsAllowed,
-		RedactPII:         redactPII,
-		UpdatedAt:         updatedAt,
+		ExternalProviders:     providers,
+		MCPClientsAllowed:     row.McpClientsAllowed,
+		RedactPII:             row.RedactPii,
+		MonthlyBudgetMicroUSD: row.MonthlyBudgetMicrousd,
+		UpdatedAt:             row.UpdatedAt,
 	}
 }

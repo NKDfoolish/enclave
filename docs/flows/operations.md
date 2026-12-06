@@ -272,3 +272,35 @@ sequenceDiagram
 A document edit changes its chunks' text, which changes the key: nothing is invalidated, old
 entries expire. A follow-up question is never cached, because the conversation is part of the
 model's input.
+
+### 71. Monthly budget
+
+`gateway/internal/llm/app/service.go` `allowedRoutes`, `infra/queries.sql` `Policy`
+([ADR 0014](../adr/0014-workspace-budgets.md)). The month's spend is summed in the same query as
+the AI settings; an admin sets the cap in the AI settings (flow 18).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Caller (RAG, agent)
+    participant S as gateway app.Service
+    participant PG as Postgres
+    participant P as Provider
+
+    C->>S: chat or embeddings, alias, workspace
+    S->>PG: Policy: AI settings + sum(llm_usage.cost_microusd) since the 1st of the month (UTC)
+    PG-->>S: allowed providers, redact_pii, monthly_budget_microusd, spent_this_month
+    S->>S: keep routes configured and allowed (no route → 403 provider_not_allowed)
+    alt no budget, or spent < budget
+        S->>P: first allowed route (paid or free)
+    else over budget, the alias has a free route
+        S->>S: drop routes with a non-zero price, count outcome free_only
+        S->>P: first free route (a local model)
+    else over budget, no free route
+        S-->>C: 402 budget_exceeded (count outcome refused), no provider called
+        Note over C: RAG → gRPC FAILED_PRECONDITION + ErrorInfo BUDGET_EXCEEDED → Core API 403 budget_exceeded
+    end
+    P-->>S: answer
+    S->>PG: INSERT llm_usage (cost_microusd from catalog prices)
+    Note over S,PG: Soft cap: calls that passed the check before the cap was reached still finish
+```

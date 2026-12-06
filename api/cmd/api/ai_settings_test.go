@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"testing"
 )
@@ -57,6 +59,32 @@ func TestAISettings(t *testing.T) {
 		wantStatus(t, "change providers only", status, http.StatusOK, body)
 		if body["redact_pii"] != false {
 			t.Fatalf("redact_pii = %v; an omitted field must keep its value", body["redact_pii"])
+		}
+	})
+
+	t.Run("monthly budget: set, kept when omitted, removed with null, spend shown", func(t *testing.T) {
+		if _, err := env.pool.Exec(context.Background(), `INSERT INTO llm_usage (workspace_id, caller, request_id, kind, model_alias, provider, provider_model, attempt, status, cost_microusd, latency_ms)
+			VALUES ($1, 'test', 'r1', 'chat', 'chat-smart', 'anthropic', 'm', 1, 'ok', 2500, 1)`, workspaceID); err != nil {
+			t.Fatal(err)
+		}
+		status, body := admin.do(http.MethodPut, path, map[string]any{"external_providers": []string{"anthropic"}, "monthly_budget_microusd": 5_000_000})
+		wantStatus(t, "set budget", status, http.StatusOK, body)
+		if body["monthly_budget_microusd"] != float64(5_000_000) || body["spent_this_month_microusd"] != float64(2500) {
+			t.Fatalf("budget %v spent %v", body["monthly_budget_microusd"], body["spent_this_month_microusd"])
+		}
+		status, body = admin.do(http.MethodPut, path, map[string]any{"external_providers": []string{"anthropic"}})
+		wantStatus(t, "omit budget", status, http.StatusOK, body)
+		if body["monthly_budget_microusd"] != float64(5_000_000) {
+			t.Fatalf("budget = %v; an omitted field must keep its value", body["monthly_budget_microusd"])
+		}
+		status, body = admin.do(http.MethodPut, path, map[string]any{"external_providers": []string{"anthropic"}, "monthly_budget_microusd": nil})
+		wantStatus(t, "remove budget", status, http.StatusOK, body)
+		if body["monthly_budget_microusd"] != nil {
+			t.Fatalf("budget = %v, want null", body["monthly_budget_microusd"])
+		}
+		for _, bad := range []any{-1, 1.5, "ten"} {
+			status, body = admin.do(http.MethodPut, path, map[string]any{"external_providers": []string{}, "monthly_budget_microusd": bad})
+			wantStatus(t, fmt.Sprintf("budget %v", bad), status, http.StatusBadRequest, body)
 		}
 	})
 

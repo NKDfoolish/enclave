@@ -167,3 +167,16 @@ func TestIsQuestionBlocked(t *testing.T) {
 		})
 	}
 }
+
+func TestIsBudgetExceeded(t *testing.T) {
+	over, err := status.New(codes.FailedPrecondition, "over budget").WithDetails(&errdetails.ErrorInfo{Reason: "BUDGET_EXCEEDED", Domain: "rag.enclave"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !IsBudgetExceeded(over.Err()) {
+		t.Fatal("a BUDGET_EXCEEDED status was not recognised")
+	}
+	if IsBudgetExceeded(status.Error(codes.FailedPrecondition, "provider_not_allowed")) {
+		t.Fatal("a plain FAILED_PRECONDITION is not a budget error")
+	}
+}

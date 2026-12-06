@@ -28,7 +28,7 @@ from rag.app.library import (
     TextRequest,
 )
 from rag.domain.answer import Turn
-from rag.domain.documents import GatewayError, ParseError, RateLimitedError
+from rag.domain.documents import BudgetExceededError, GatewayError, ParseError, RateLimitedError
 from rag.domain.safety import QuestionBlockedError
 from rag.transport import metrics
 
@@ -36,6 +36,7 @@ SERVICE_NAME = "rag"
 # google.rpc.ErrorInfo of a refused question; the Core API matches on both.
 ERROR_DOMAIN = "rag.enclave"
 BLOCKED_REASON = "QUESTION_BLOCKED"
+BUDGET_REASON = "BUDGET_EXCEEDED"
 
 log = logging.getLogger("rag.grpc")
 
@@ -174,9 +175,23 @@ def _abort_for_gateway(context: grpc.ServicerContext, exc: GatewayError) -> None
     """End the call with the status that tells the Core API what to do about a gateway failure.
 
     RESOURCE_EXHAUSTED carries a google.rpc.RetryInfo detail with the wait the gateway asked
-    for; UNAVAILABLE means retry later; FAILED_PRECONDITION means a setting blocks the call.
+    for; UNAVAILABLE means retry later; FAILED_PRECONDITION means a setting blocks the call, with
+    an ErrorInfo of reason BUDGET_EXCEEDED when that setting is the workspace's monthly budget.
     """
-    if isinstance(exc, RateLimitedError):
+    if isinstance(exc, BudgetExceededError):
+        error_info = error_details_pb2.ErrorInfo(reason=BUDGET_REASON, domain=ERROR_DOMAIN)
+        detail = any_pb2.Any()
+        detail.Pack(error_info)
+        context.abort_with_status(
+            rpc_status.to_status(
+                status_pb2.Status(
+                    code=code_pb2.FAILED_PRECONDITION,
+                    message="the workspace has used its monthly AI budget",
+                    details=[detail],
+                )
+            )
+        )
+    elif isinstance(exc, RateLimitedError):
         retry_info = error_details_pb2.RetryInfo()
         retry_info.retry_delay.FromSeconds(exc.retry_after_s)
         detail = any_pb2.Any()

@@ -19,6 +19,7 @@ type Metrics struct {
 	rateLimited *prometheus.CounterVec
 	redactions  *prometheus.CounterVec
 	embedCache  *prometheus.CounterVec
+	overBudget  *prometheus.CounterVec
 }
 
 // NewMetrics creates the gateway's series and registers them with registry.
@@ -62,8 +63,12 @@ func NewMetrics(registry prometheus.Registerer) *Metrics {
 			Name: "gateway_embedding_cache_inputs_total",
 			Help: "Embedding inputs by result: hit (answered from the cache) or miss (sent to the provider).",
 		}, []string{"result"}),
+		overBudget: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gateway_over_budget_requests_total",
+			Help: "Requests of workspaces over their monthly budget: free_only (kept to free routes) or refused.",
+		}, []string{"kind", "outcome"}),
 	}
-	registry.MustRegister(m.calls, m.tokens, m.cost, m.duration, m.firstToken, m.fallbacks, m.rateLimited, m.redactions, m.embedCache)
+	registry.MustRegister(m.calls, m.tokens, m.cost, m.duration, m.firstToken, m.fallbacks, m.rateLimited, m.redactions, m.embedCache, m.overBudget)
 	return m
 }
 
@@ -99,4 +104,9 @@ func (m *Metrics) ObserveRedactions(kind domain.ModelKind, count int) {
 func (m *Metrics) ObserveEmbeddingCache(hits, misses int) {
 	m.embedCache.WithLabelValues("hit").Add(float64(hits))
 	m.embedCache.WithLabelValues("miss").Add(float64(misses))
+}
+
+// ObserveOverBudget counts a request of an over-budget workspace by outcome.
+func (m *Metrics) ObserveOverBudget(kind domain.ModelKind, outcome string) {
+	m.overBudget.WithLabelValues(string(kind), outcome).Inc()
 }

@@ -229,9 +229,10 @@ sequenceDiagram
 
     B->>API: GET /v1/workspaces/{ws}/ai-settings
     API->>PG: caller's role — admin or staff (client 403, outsider 404)
-    API->>PG: SELECT external_providers, mcp_clients_allowed, redact_pii, updated_at FROM workspace_ai_settings
-    API-->>B: 200 {external_providers ([] when no row), mcp_clients_allowed (false when no row),<br/>redact_pii (true when no row), available_external_providers, updated_at}
-    B->>API: PUT /v1/workspaces/{ws}/ai-settings {"external_providers": ["nvidia"], "mcp_clients_allowed"?: true, "redact_pii"?: false}
+    API->>PG: SELECT sum(cost_microusd) FROM llm_usage since the 1st of the month (UTC)
+    API->>PG: SELECT external_providers, mcp_clients_allowed, redact_pii, monthly_budget_microusd, updated_at FROM workspace_ai_settings
+    API-->>B: 200 {external_providers ([] when no row), mcp_clients_allowed (false when no row),<br/>redact_pii (true when no row), monthly_budget_microusd (null = no cap),<br/>spent_this_month_microusd, available_external_providers, updated_at}
+    B->>API: PUT /v1/workspaces/{ws}/ai-settings {"external_providers": ["nvidia"], "mcp_clients_allowed"?: true, "redact_pii"?: false, "monthly_budget_microusd"?: 5000000 or null}
     API->>PG: caller's role
     alt not a member
         API-->>B: 404
@@ -239,8 +240,9 @@ sequenceDiagram
         API-->>B: 403
     end
     API->>API: every name a known external provider? sort, remove duplicates — else 400
-    API->>PG: current settings (mcp_clients_allowed and redact_pii are kept when the request omits them)
-    API->>PG: INSERT ... ON CONFLICT (workspace_id) DO UPDATE external_providers, mcp_clients_allowed, redact_pii, updated_by, updated_at
-    API-->>B: 200 {external_providers, mcp_clients_allowed, redact_pii, available_external_providers, updated_at}
-    Note over GW,PG: Next model call for this workspace: the gateway reads the new list, so nvidia routes become usable (or, after removal, are skipped at once). Next MCP call: a token works only while mcp_clients_allowed is true.
+    API->>API: budget a whole number from 0 to 10^12, or null — else 400
+    API->>PG: current settings and spend (fields the request omits are kept)
+    API->>PG: INSERT ... ON CONFLICT (workspace_id) DO UPDATE external_providers, mcp_clients_allowed, redact_pii, monthly_budget_microusd, updated_by, updated_at
+    API-->>B: 200 {external_providers, mcp_clients_allowed, redact_pii, monthly_budget_microusd, spent_this_month_microusd, available_external_providers, updated_at}
+    Note over GW,PG: Next model call for this workspace: the gateway reads the new list, so nvidia routes become usable (or, after removal, are skipped at once), and the budget applies (flow 71). Next MCP call: a token works only while mcp_clients_allowed is true.
 ```

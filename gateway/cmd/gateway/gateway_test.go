@@ -109,9 +109,13 @@ func newTestEnv(t *testing.T, burst int) *testEnv {
 	}
 	localRoute := domain.Route{Provider: domain.Provider{Name: "local"}, Model: "local-model"}
 	cloudRoute := domain.Route{Provider: domain.Provider{Name: "cloud", External: true}, Model: "cloud-model"}
+	paidRoute := domain.Route{Provider: domain.Provider{Name: "cloud", External: true}, Model: "paid-model",
+		Price: domain.Price{InputMicroUSDPerMTok: 1_000_000, OutputMicroUSDPerMTok: 1_000_000}}
 	catalog, err := domain.NewCatalog([]domain.Alias{
 		{Name: "chat-local-first", Kind: domain.KindChat, Routes: []domain.Route{localRoute, cloudRoute}},
 		{Name: "chat-cloud-first", Kind: domain.KindChat, Routes: []domain.Route{cloudRoute, localRoute}},
+		{Name: "chat-paid-first", Kind: domain.KindChat, Routes: []domain.Route{paidRoute, localRoute}},
+		{Name: "chat-paid-only", Kind: domain.KindChat, Routes: []domain.Route{paidRoute}},
 		{Name: "embed", Kind: domain.KindEmbedding, Routes: []domain.Route{localRoute}},
 	})
 	if err != nil {
@@ -667,6 +671,68 @@ func TestEmbeddingCache(t *testing.T) {
 			if status != http.StatusOK {
 				t.Fatalf("request %d: status %d body %v", i+1, status, body)
 			}
+		}
+	})
+}
+
+func TestMonthlyBudget(t *testing.T) {
+	env := newTestEnv(t, 20)
+	env.local.set(streamWords("local answer"))
+	env.cloud.set(streamWords("paid answer"))
+
+	// budgetWorkspace allows the cloud provider, caps the month at 100 micro-USD and records
+	// spent micro-USD of earlier usage this month.
+	budgetWorkspace := func(t *testing.T, spent int64) uuid.UUID {
+		t.Helper()
+		workspace := env.newWorkspace(t, "cloud")
+		ctx := context.Background()
+		if _, err := env.pool.Exec(ctx, `UPDATE workspace_ai_settings SET monthly_budget_microusd = 100 WHERE workspace_id = $1`, workspace); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.pool.Exec(ctx, `INSERT INTO llm_usage (workspace_id, caller, request_id, kind, model_alias, provider, provider_model, attempt, status, cost_microusd, latency_ms)
+			VALUES ($1, 'test', 'earlier', 'chat', 'chat-paid-first', 'cloud', 'paid-model', 1, 'ok', $2, 1)`, workspace, spent); err != nil {
+			t.Fatal(err)
+		}
+		return workspace
+	}
+
+	t.Run("under budget the paid route answers", func(t *testing.T) {
+		workspace := budgetWorkspace(t, 99)
+		status, header, body := env.sendJSON(t, request{path: "/v1/chat/completions", body: chatBody("chat-paid-first", false), workspace: workspace, token: serviceToken})
+		if status != http.StatusOK || header.Get("X-Enclave-Provider-Model") != "paid-model" {
+			t.Fatalf("status %d via %q: %v", status, header.Get("X-Enclave-Provider-Model"), body)
+		}
+	})
+
+	t.Run("over budget only free routes are used", func(t *testing.T) {
+		workspace := budgetWorkspace(t, 100)
+		status, header, body := env.sendJSON(t, request{path: "/v1/chat/completions", body: chatBody("chat-paid-first", false), workspace: workspace, token: serviceToken})
+		if status != http.StatusOK || header.Get("X-Enclave-Provider") != "local" {
+			t.Fatalf("status %d via %q: %v", status, header.Get("X-Enclave-Provider"), body)
+		}
+	})
+
+	t.Run("over budget without a free route the request is refused", func(t *testing.T) {
+		workspace := budgetWorkspace(t, 150)
+		calls := env.cloud.callCount()
+		status, _, body := env.sendJSON(t, request{path: "/v1/chat/completions", body: chatBody("chat-paid-only", false), workspace: workspace, token: serviceToken})
+		errorBody, _ := body["error"].(map[string]any)
+		if status != http.StatusPaymentRequired || errorBody["code"] != "budget_exceeded" {
+			t.Fatalf("status %d: %v", status, body)
+		}
+		if env.cloud.callCount() != calls {
+			t.Fatal("the paid provider was called over budget")
+		}
+	})
+
+	t.Run("last month's spending does not count", func(t *testing.T) {
+		workspace := budgetWorkspace(t, 150)
+		if _, err := env.pool.Exec(context.Background(), `UPDATE llm_usage SET created_at = date_trunc('month', now()) - interval '1 day' WHERE workspace_id = $1`, workspace); err != nil {
+			t.Fatal(err)
+		}
+		status, _, body := env.sendJSON(t, request{path: "/v1/chat/completions", body: chatBody("chat-paid-only", false), workspace: workspace, token: serviceToken})
+		if status != http.StatusOK {
+			t.Fatalf("status %d: %v", status, body)
 		}
 	})
 }

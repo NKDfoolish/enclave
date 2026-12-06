@@ -29,10 +29,11 @@ const DefaultToolTimeout = 30 * time.Second
 // can think for a minute before writing.
 const DefaultAnswerTimeout = 3 * time.Minute
 
-// The google.rpc.ErrorInfo the RAG service attaches to a question its safety check refused.
+// The google.rpc.ErrorInfo reasons the RAG service attaches to a refused call.
 const (
 	errorDomain           = "rag.enclave"
 	questionBlockedReason = "QUESTION_BLOCKED"
+	budgetExceededReason  = "BUDGET_EXCEEDED"
 )
 
 // Client calls the RAG service with the Core API's service token.
@@ -140,12 +141,23 @@ func RetryDelay(err error) (time.Duration, bool) {
 // IsQuestionBlocked reports whether err is the RAG service refusing a question after its safety
 // check: INVALID_ARGUMENT with a google.rpc.ErrorInfo of reason QUESTION_BLOCKED.
 func IsQuestionBlocked(err error) bool {
+	return hasErrorInfo(err, codes.InvalidArgument, questionBlockedReason)
+}
+
+// IsBudgetExceeded reports whether err is the RAG service saying the workspace has used its
+// monthly AI budget: FAILED_PRECONDITION with a google.rpc.ErrorInfo of reason BUDGET_EXCEEDED.
+func IsBudgetExceeded(err error) bool {
+	return hasErrorInfo(err, codes.FailedPrecondition, budgetExceededReason)
+}
+
+// hasErrorInfo reports whether err is a status with code and a RAG ErrorInfo of reason.
+func hasErrorInfo(err error, code codes.Code, reason string) bool {
 	st, ok := status.FromError(err)
-	if !ok || st.Code() != codes.InvalidArgument {
+	if !ok || st.Code() != code {
 		return false
 	}
 	for _, detail := range st.Details() {
-		if info, ok := detail.(*errdetails.ErrorInfo); ok && info.GetReason() == questionBlockedReason && info.GetDomain() == errorDomain {
+		if info, ok := detail.(*errdetails.ErrorInfo); ok && info.GetReason() == reason && info.GetDomain() == errorDomain {
 			return true
 		}
 	}

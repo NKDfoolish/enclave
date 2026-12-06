@@ -210,6 +210,12 @@ OpenTelemetry GenAI conventions (`chat llama3.2:3b`, attributes `gen_ai.*` and `
 Providers inside Enclave get the trace headers; external ones get none
 (`telemetry.ExternalTransport`).
 
+Monthly budget ([ADR 0014](adr/0014-workspace-budgets.md)): `infra.Policies` loads the cap and
+the month's spend with the AI settings into `domain.Policy`; `allowedRoutes` keeps only routes
+whose `Price.IsFree()` once `Policy.IsOverBudget()`, or returns `domain.ErrBudgetExceeded`
+(402). In the RAG service it becomes `BudgetExceededError`, in the Core API
+`ragclient.IsBudgetExceeded` → `chat` `ErrBudgetExceeded` (flow 71).
+
 Embedding cache ([ADR 0013](adr/0013-exact-match-caches.md)): `app` declares `EmbeddingCache`
 (`Vectors`, `Store`), implemented by `infra/embeddingcache.go` on Redis. `Embed` looks every
 input up by `domain.EmbeddingCacheKey`, sends only the misses to the provider and takes a
@@ -436,6 +442,9 @@ classDiagram
     class AISettings {
         externalProviders[]
         mcpClientsAllowed
+        redactPII
+        monthlyBudgetMicroUSD
+        spentThisMonthMicroUSD
     }
     class MCPToken {
         name

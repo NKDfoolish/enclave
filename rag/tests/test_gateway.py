@@ -2,7 +2,7 @@ import httpx
 import openai
 import pytest
 
-from rag.domain.documents import GatewayError, RateLimitedError
+from rag.domain.documents import BudgetExceededError, GatewayError, RateLimitedError
 from rag.infra.gateway import _status_error, _yes_probability
 
 REQUEST = httpx.Request("POST", "http://gateway/v1/chat/completions")
@@ -24,6 +24,13 @@ def test_429_becomes_rate_limited_with_the_wait_the_gateway_asked_for(headers, r
     assert isinstance(error, RateLimitedError)
     assert error.retryable
     assert error.retry_after_s == retry_after_s
+
+
+def test_402_becomes_budget_exceeded():
+    error = _status_error("chat", status_error(402))
+
+    assert isinstance(error, BudgetExceededError)
+    assert error.retryable, "the ingestion worker tries again later"
 
 
 @pytest.mark.parametrize(("status", "retryable"), [(503, True), (502, True), (403, False)])

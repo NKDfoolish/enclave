@@ -424,6 +424,11 @@ text (flow 69); only the misses reach the provider. A first question's answer is
 RAG service after retrieval and the access re-check, keyed by the question and the exact sources
 ([ADR 0013](adr/0013-exact-match-caches.md), flow 70).
 
+Each workspace may have a monthly AI budget. The gateway sums the month's `llm_usage` costs with
+the AI settings; over the cap it keeps only free routes (local models), and refuses an alias that
+has none with 402 `budget_exceeded`, which reaches members as 403 from the Core API
+([ADR 0014](adr/0014-workspace-budgets.md), flow 71).
+
 When a route is external and the workspace has `redact_pii` on (the default), the gateway
 replaces e-mail addresses, card, ID and phone numbers with placeholders in that route's copy of
 the request (flow 68). Being the one place every model call passes, it is where such a rule
@@ -534,7 +539,7 @@ Known gaps, collected from each part's "left for later". Ordered by risk.
 | Outbox handler timeout is one value (2 min) for every kind | Long jobs could time out | Per-kind timeouts |
 | Retrieval is vector-only; scanned PDFs have no text | Misses on exact terms, tables, scans | Hybrid search, reranking, OCR |
 | One shared database for every service | Coupling through tables | Mitigated by one writer per table; split if a service must scale alone |
-| No per-workspace token or cost budgets | One workspace can spend a lot within its rate limit | Gateway budgets |
+| The monthly budget is a soft cap | Concurrent calls that passed the check can overshoot it slightly | Reservations in Redis if it must be exact (ADR 0014) |
 | MCP tokens are pasted by hand (no OAuth flow) | A token copied into a config file can leak; mitigated by the prefix, ≤ 90-day lifetime, 5-token limit, admin switch and revoke | OAuth 2.1 authorization for MCP ([ADR 0008](adr/0008-mcp-server.md)) |
 | What an MCP client's model does with the text it reads | Leaves Enclave's control once read | Admin opt-in per workspace; read-only tools |
 | Agent checkpoints are never deleted | `agent_checkpoints` grows with every step of every task | Cleanup of finished threads |

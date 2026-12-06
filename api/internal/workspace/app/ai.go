@@ -37,10 +37,19 @@ type AISettingsChange struct {
 	MCPClientsAllowed *bool
 	// RedactPII turns PII redaction for external providers on or off; nil keeps the current value.
 	RedactPII *bool
+	// MonthlyBudget changes the monthly cap; nil keeps the current one.
+	MonthlyBudget *BudgetChange
+}
+
+// BudgetChange is a new monthly budget: MicroUSD is the cap in millionths of a US dollar, or nil
+// to remove the cap.
+type BudgetChange struct {
+	MicroUSD *int64
 }
 
 // UpdateAISettings replaces the list of external providers allowed to receive the workspace's
-// content and, when given, whether MCP clients may connect and whether PII is redacted. An empty list sends everything back
+// content and, when given, whether MCP clients may connect, whether PII is redacted and the
+// monthly budget. An empty list sends everything back
 // to local providers only. The gateway and the MCP endpoints read the policy on every call, so
 // a removal takes effect on the next call.
 func (s *Service) UpdateAISettings(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID, change AISettingsChange) (domain.AISettings, error) {
@@ -68,10 +77,18 @@ func (s *Service) UpdateAISettings(ctx context.Context, caller authn.Principal, 
 	if change.RedactPII != nil {
 		next.RedactPII = *change.RedactPII
 	}
+	if change.MonthlyBudget != nil {
+		budget := change.MonthlyBudget.MicroUSD
+		if budget != nil && (*budget < 0 || *budget > domain.MaxMonthlyBudgetMicroUSD) {
+			return domain.AISettings{}, invalidInput("monthly_budget_microusd must be between 0 and 1000000000000, or null for no cap")
+		}
+		next.MonthlyBudgetMicroUSD = budget
+	}
 	settings, err := s.repo.SaveAISettings(ctx, workspaceID, next, caller.UserID)
 	if err != nil {
 		return domain.AISettings{}, fmt.Errorf("save ai settings of workspace %s: %w", workspaceID, err)
 	}
+	settings.SpentThisMonthMicroUSD = current.SpentThisMonthMicroUSD
 	return settings, nil
 }
 

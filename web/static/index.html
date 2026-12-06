@@ -170,6 +170,9 @@
             member's personal token, never beyond that member's own access.
           </p>
           <label><input id="ai-mcp-allowed" type="checkbox"> Allow MCP clients</label>
+          <label>Monthly AI budget, US$ <input id="ai-budget" type="number" min="0" step="0.01"
+            placeholder="no limit"></label>
+          <p id="ai-spent" class="muted"></p>
           <button id="ai-settings-save" type="submit">Save</button>
         </form>
       </div>

@@ -19,5 +19,6 @@ A decision is never edited away: a new ADR supersedes it and both stay.
 | [0011](0011-observability.md) | Traces with OpenTelemetry (OTLP → collector → Jaeger), metrics with Prometheus on a private port per process, alert rules, Grafana provisioned from files | accepted | 2026-12-06 |
 | [0012](0012-guardrails.md) | Guardrails: Granite Guardian (local, via the gateway, read through logprobs) checks questions, answers and agent goals; a pattern list flags injected instructions in documents; the gateway redacts PII for external providers | accepted | 2026-12-06 |
 | [0013](0013-exact-match-caches.md) | Exact-match caches in Redis, scoped per workspace and failing open: embeddings per input in the gateway, first-question answers in the RAG service after retrieval and the access re-check | accepted | 2026-12-06 |
+| [0014](0014-workspace-budgets.md) | A monthly AI budget per workspace: over it the gateway keeps only free routes, or refuses with 402 `budget_exceeded`; a soft cap summed from `llm_usage` | accepted | 2026-12-06 |
 
 New ADR: copy the shape of the latest one, take the next number, add a row here.

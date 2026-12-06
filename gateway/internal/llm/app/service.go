@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -77,6 +78,9 @@ type Metrics interface {
 	ObserveRedactions(kind domain.ModelKind, count int)
 	// ObserveEmbeddingCache counts embedding inputs answered from the cache and sent on.
 	ObserveEmbeddingCache(hits, misses int)
+	// ObserveOverBudget counts requests of an over-budget workspace: "free_only" when they were
+	// kept to free routes, "refused" when the alias had none.
+	ObserveOverBudget(kind domain.ModelKind, outcome string)
 }
 
 // ChatOutput receives the answer. Begin is called exactly once, before the first chunk, with
@@ -401,7 +405,9 @@ func (s *Service) embedAttempt(ctx context.Context, call domain.Call, alias doma
 }
 
 // allowedRoutes keeps the alias's routes whose provider is configured on this gateway and
-// allowed by the workspace's AI settings, in catalog order, and returns those settings.
+// allowed by the workspace's AI settings, in catalog order, and returns those settings. Once
+// the workspace is over its monthly budget only free routes are kept, or ErrBudgetExceeded
+// is returned when there are none.
 func (s *Service) allowedRoutes(ctx context.Context, workspaceID uuid.UUID, alias domain.Alias, isConfigured func(string) bool) ([]domain.Route, domain.Policy, error) {
 	policy, err := s.policies.Policy(ctx, workspaceID)
 	if err != nil {
@@ -416,7 +422,16 @@ func (s *Service) allowedRoutes(ctx context.Context, workspaceID uuid.UUID, alia
 	if len(routes) == 0 {
 		return nil, domain.Policy{}, fmt.Errorf("%w: no route of %q is both configured and allowed by the workspace's AI settings", domain.ErrNoAllowedProvider, alias.Name)
 	}
-	return routes, policy, nil
+	if !policy.IsOverBudget() {
+		return routes, policy, nil
+	}
+	freeRoutes := slices.DeleteFunc(routes, func(route domain.Route) bool { return !route.Price.IsFree() })
+	if len(freeRoutes) == 0 {
+		s.metrics.ObserveOverBudget(alias.Kind, "refused")
+		return nil, domain.Policy{}, fmt.Errorf("%w: %q has no free route", domain.ErrBudgetExceeded, alias.Name)
+	}
+	s.metrics.ObserveOverBudget(alias.Kind, "free_only")
+	return freeRoutes, policy, nil
 }
 
 // takeRateLimit takes one request from the workspace's rate limit, or returns a RateLimitError.
@@ -521,3 +536,6 @@ func (noMetrics) ObserveRedactions(domain.ModelKind, int) {}
 
 // ObserveEmbeddingCache does nothing.
 func (noMetrics) ObserveEmbeddingCache(int, int) {}
+
+// ObserveOverBudget does nothing.
+func (noMetrics) ObserveOverBudget(domain.ModelKind, string) {}

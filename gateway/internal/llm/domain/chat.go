@@ -151,6 +151,9 @@ var (
 	// ErrNoAllowedProvider: every route of the alias goes to a provider that is either not
 	// configured or not allowed by the workspace's AI settings.
 	ErrNoAllowedProvider = errors.New("no provider allowed for this model")
+	// ErrBudgetExceeded: the workspace used up its monthly budget and the alias has no route
+	// that costs nothing.
+	ErrBudgetExceeded = errors.New("monthly budget exceeded")
 	// ErrAllProvidersFailed: every allowed route was tried and failed before any output.
 	ErrAllProvidersFailed = errors.New("all providers failed")
 )

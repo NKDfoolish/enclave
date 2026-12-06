@@ -264,6 +264,8 @@ func errorCode(err error) (code, message string) {
 		return "invalid_question", domain.ErrInvalidQuestion.Error()
 	case errors.Is(err, domain.ErrQuestionBlocked):
 		return "question_blocked", domain.ErrQuestionBlocked.Error()
+	case errors.Is(err, domain.ErrBudgetExceeded):
+		return "budget_exceeded", domain.ErrBudgetExceeded.Error()
 	case errors.Is(err, domain.ErrNoModelAllowed):
 		return "no_model_allowed", domain.ErrNoModelAllowed.Error()
 	case errors.Is(err, domain.ErrAnswerUnavailable), errors.Is(err, context.DeadlineExceeded):
@@ -283,6 +285,7 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		"not_found":          http.StatusNotFound,
 		"invalid_question":   http.StatusBadRequest,
 		"question_blocked":   http.StatusBadRequest,
+		"budget_exceeded":    http.StatusForbidden,
 		"no_model_allowed":   http.StatusConflict,
 		"rate_limited":       http.StatusTooManyRequests,
 		"answer_unavailable": http.StatusServiceUnavailable,

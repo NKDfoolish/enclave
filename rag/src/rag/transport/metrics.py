@@ -6,12 +6,12 @@ scale); per-workspace model usage is in the gateway's llm_usage table.
 
 from prometheus_client import Counter, Histogram
 
-from rag.domain.documents import GatewayError, RateLimitedError
+from rag.domain.documents import BudgetExceededError, GatewayError, RateLimitedError
 
 ANSWERS = Counter(
     "rag_answers_total",
     "Questions handled, by outcome: answered, no_sources, invalid, blocked, rate_limited, "
-    "unavailable, not_allowed or cancelled.",
+    "over_budget, unavailable, not_allowed or cancelled.",
     ["outcome"],
 )
 ANSWER_SECONDS = Histogram(
@@ -31,7 +31,8 @@ ANSWER_CACHE = Counter(
 )
 SEARCHES = Counter(
     "rag_searches_total",
-    "Searches for MCP tools, by outcome: ok, invalid, rate_limited, unavailable or not_allowed.",
+    "Searches for MCP tools, by outcome: ok, invalid, rate_limited, over_budget, unavailable"
+    " or not_allowed.",
     ["outcome"],
 )
 
@@ -40,6 +41,8 @@ def gateway_outcome(exc: Exception) -> str:
     """Return the outcome label for a gateway failure."""
     if isinstance(exc, RateLimitedError):
         return "rate_limited"
+    if isinstance(exc, BudgetExceededError):
+        return "over_budget"
     if isinstance(exc, GatewayError) and exc.retryable:
         return "unavailable"
     return "not_allowed"

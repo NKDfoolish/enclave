@@ -39,6 +39,13 @@ type AISettings struct {
 	// RedactPII makes the gateway replace e-mail addresses, card, ID and phone numbers with
 	// placeholders before content goes to an external provider. On by default.
 	RedactPII bool
+	// MonthlyBudgetMicroUSD caps what the workspace's model calls may cost per calendar month
+	// (UTC), in millionths of a US dollar; nil means no cap. Over it, the gateway uses only free
+	// models.
+	MonthlyBudgetMicroUSD *int64
+	// SpentThisMonthMicroUSD is what model calls have cost this month so far. Read-only: the
+	// gateway records it.
+	SpentThisMonthMicroUSD int64
 	// UpdatedAt is zero while the workspace still uses the default (no external providers).
 	UpdatedAt time.Time
 }
@@ -48,6 +55,10 @@ type AISettings struct {
 func DefaultAISettings() AISettings {
 	return AISettings{ExternalProviders: []ExternalProvider{}, RedactPII: true}
 }
+
+// MaxMonthlyBudgetMicroUSD bounds the cap an admin can set (one million US dollars), so a typo
+// cannot overflow the sums.
+const MaxMonthlyBudgetMicroUSD int64 = 1_000_000 * 1_000_000
 
 // CanManageAISettings reports whether the role may change AI settings: choosing where content may
 // be sent is an admin decision.

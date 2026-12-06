@@ -28,6 +28,11 @@ func (p Price) Cost(usage Usage) int64 {
 	return (input + output) / 1_000_000
 }
 
+// IsFree reports whether the price is zero: a local model, or a provider's free tier.
+func (p Price) IsFree() bool {
+	return p.InputMicroUSDPerMTok == 0 && p.OutputMicroUSDPerMTok == 0
+}
+
 // Route is one way to serve an alias: a provider and that provider's own model name.
 type Route struct {
 	Provider Provider
@@ -133,6 +138,17 @@ type Policy struct {
 	AllowedExternal []string
 	// RedactPII replaces personal identifiers before content goes to an external provider.
 	RedactPII bool
+	// MonthlyBudgetMicroUSD caps the workspace's model cost per calendar month (UTC); nil
+	// means no cap.
+	MonthlyBudgetMicroUSD *int64
+	// SpentThisMonthMicroUSD is the cost of the workspace's model calls this month so far.
+	SpentThisMonthMicroUSD int64
+}
+
+// IsOverBudget reports whether the workspace has a monthly budget and has used it up. Calls
+// already running when the cap is reached still finish, so the spend can pass it slightly.
+func (p Policy) IsOverBudget() bool {
+	return p.MonthlyBudgetMicroUSD != nil && p.SpentThisMonthMicroUSD >= *p.MonthlyBudgetMicroUSD
 }
 
 // Allows reports whether content may be sent to provider. Providers inside Enclave are

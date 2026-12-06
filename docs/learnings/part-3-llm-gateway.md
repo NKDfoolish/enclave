@@ -124,7 +124,8 @@ NVIDIA `nemotron-3.5-bolt-e4b` first token 0.8 s; Mistral Large 4 first byte 1â€
 ## 6. Deliberately left for later
 
 - Tool calling and multimodal messages (the agent, Part 7, needs tools).
-- Per-workspace token or cost budgets on top of the request rate limit.
+- Per-workspace token or cost budgets on top of the request rate limit (done later:
+  [ADR 0014](../adr/0014-workspace-budgets.md), [cost control](ai/cost-control.md)).
 - Circuit breakers (skip a provider that keeps failing), caching, hedged requests.
 - Metrics and traces (OpenTelemetry, Part 8); a usage report endpoint for admins.
 - RAG (Part 4) is the first real caller; it will choose between `embed-local` and

@@ -113,6 +113,8 @@ def _run_error(exc: openai.APIError) -> Exception:
     if isinstance(exc, openai.APIStatusError):
         if exc.status_code == 429:
             return RateLimitedError("the workspace rate limit was reached")
+        if exc.status_code == 402:
+            return RunFailedError("the workspace has used its monthly AI budget")
         if exc.status_code in _PERMANENT_STATUSES:
             return RunFailedError(f"the model call was refused ({exc.status_code})")
         return TransientError(f"the model is unavailable ({exc.status_code})")

@@ -99,6 +99,7 @@ object) is described in [docs/database.md](../database.md).
 | 68 | [PII redaction before an external provider](operations.md#68-pii-redaction-before-an-external-provider) | chat or embedding call on an external route | `gateway/internal/llm/domain/redact.go` |
 | 69 | [Embedding cache](operations.md#69-embedding-cache) | every embedding call | `gateway/internal/llm/app/service.go` `Embed` |
 | 70 | [Answer cache](operations.md#70-answer-cache) | a first question in a conversation | `rag/app/answering.py` `answer`, `domain/answer.py` `answer_cache_key` |
+| 71 | [Monthly budget](operations.md#71-monthly-budget) | every chat or embedding call | `gateway/internal/llm/app/service.go` `allowedRoutes` |
 
 ## Components
 

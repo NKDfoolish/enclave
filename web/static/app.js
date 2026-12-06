@@ -493,7 +493,26 @@ async function loadAISettings(isAdmin) {
   $("ai-redact-pii").disabled = !isAdmin;
   $("ai-mcp-allowed").checked = settings.mcp_clients_allowed;
   $("ai-mcp-allowed").disabled = !isAdmin;
+  const budget = settings.monthly_budget_microusd;
+  $("ai-budget").value = budget === null ? "" : dollars(budget);
+  $("ai-budget").disabled = !isAdmin;
+  const spent = `Spent this month: US$${dollars(settings.spent_this_month_microusd)}`;
+  $("ai-spent").textContent = budget === null ? `${spent}.`
+    : `${spent} of US$${dollars(budget)}. Over the budget only free models answer.`;
   $("ai-settings-save").hidden = !isAdmin;
+}
+
+const MICRO_USD_PER_USD = 1000000;
+
+// dollars formats an amount in millionths of a US dollar as dollars with cents.
+function dollars(microUSD) {
+  return (microUSD / MICRO_USD_PER_USD).toFixed(2);
+}
+
+// budgetMicroUSD reads the budget field (US dollars) as micro-dollars; empty means no limit.
+function budgetMicroUSD() {
+  const value = $("ai-budget").value.trim();
+  return value === "" ? null : Math.round(Number(value) * MICRO_USD_PER_USD);
 }
 
 $("ai-settings-form").addEventListener("submit", (event) => {
@@ -506,6 +525,7 @@ $("ai-settings-form").addEventListener("submit", (event) => {
       external_providers: providers,
       mcp_clients_allowed: mcpAllowed,
       redact_pii: $("ai-redact-pii").checked,
+      monthly_budget_microusd: budgetMicroUSD(),
     });
     const models = providers.length ? `Allowed: ${providers.join(", ")}.` : "Only local models are allowed.";
     notify(`${models} MCP clients ${mcpAllowed ? "allowed" : "not allowed"}.`);

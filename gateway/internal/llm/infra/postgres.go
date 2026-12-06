@@ -29,7 +29,8 @@ func NewPolicies(pool *pgxpool.Pool) *Policies {
 	return &Policies{queries: db.New(pool)}
 }
 
-// Policy reads a workspace's AI settings; a workspace without a row allows no external providers.
+// Policy reads a workspace's AI settings and what it has spent this month; a workspace without
+// a settings row allows no external providers and has no budget.
 func (p *Policies) Policy(ctx context.Context, workspaceID uuid.UUID) (domain.Policy, error) {
 	row, err := p.queries.Policy(ctx, workspaceID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -38,7 +39,12 @@ func (p *Policies) Policy(ctx context.Context, workspaceID uuid.UUID) (domain.Po
 	if err != nil {
 		return domain.Policy{}, fmt.Errorf("select ai settings: %w", err)
 	}
-	return domain.Policy{AllowedExternal: row.ExternalProviders, RedactPII: row.RedactPii}, nil
+	return domain.Policy{
+		AllowedExternal:        row.ExternalProviders,
+		RedactPII:              row.RedactPii,
+		MonthlyBudgetMicroUSD:  row.MonthlyBudgetMicrousd,
+		SpentThisMonthMicroUSD: row.SpentThisMonth,
+	}, nil
 }
 
 // UsageRecorder writes llm_usage rows.

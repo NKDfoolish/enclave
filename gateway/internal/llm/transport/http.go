@@ -260,6 +260,8 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		httpserver.WriteError(w, r, http.StatusNotFound, "workspace_not_found", "workspace not found")
 	case errors.Is(err, domain.ErrNoAllowedProvider):
 		httpserver.WriteError(w, r, http.StatusForbidden, "provider_not_allowed", err.Error())
+	case errors.Is(err, domain.ErrBudgetExceeded):
+		httpserver.WriteError(w, r, http.StatusPaymentRequired, "budget_exceeded", "the workspace has used its monthly AI budget")
 	case errors.As(err, &rateLimited):
 		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(max(rateLimited.RetryAfter, time.Second).Seconds()))))
 		httpserver.WriteError(w, r, http.StatusTooManyRequests, "rate_limited", "workspace rate limit exceeded")

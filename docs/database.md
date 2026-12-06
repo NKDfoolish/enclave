@@ -42,12 +42,12 @@ A table has one writer. Other services may read it, never write it.
 | [invitations](#invitations) | Core API `workspace` | — | 00002 |
 | [documents](#documents) | Core API `document` | RAG worker, RAG server (access re-check), `reindex.py` | 00003 |
 | [outbox_jobs](#outbox_jobs) | Core API (any context, through `platform/outbox`) | — | 00003 |
-| [workspace_ai_settings](#workspace_ai_settings) | Core API `workspace` | gateway (every call), Core API `mcpaccess` (every MCP call) | 00004, 00007 |
+| [workspace_ai_settings](#workspace_ai_settings) | Core API `workspace` | gateway (every call), Core API `mcpaccess` (every MCP call) | 00004, 00007, 00011, 00012 |
 | [mcp_tokens](#mcp_tokens) | Core API `mcpaccess` | — | 00007, 00008 |
 | [agent_tasks](#agent_tasks) | Core API `agent` | — | 00008 |
 | [agent_approvals](#agent_approvals) | Core API `agent` | — | 00008 |
 | [schema `agent_checkpoints`](#schema-agent_checkpoints) | agent service (LangGraph's checkpointer) | — | 00008 (schema), tables by the library |
-| [llm_usage](#llm_usage) | gateway | — (reports, later) | 00004 |
+| [llm_usage](#llm_usage) | gateway | gateway (month's spend against the budget, every call), Core API `workspace` (spend shown in AI settings) | 00004 |
 | [document_index](#document_index) | RAG worker | Core API `document` (shows indexing progress) | 00005, 00006 |
 | [conversations](#conversations) | Core API `chat` | — | 00005 |
 | [conversation_messages](#conversation_messages) | Core API `chat` | — | 00005, 00006 |
@@ -353,10 +353,11 @@ Queries: `api/internal/workspace/infra/queries.sql`, `gateway/internal/llm/infra
 | `external_providers` | text[] | no | `'{}'` | Provider names from the gateway catalog with `"external": true`, e.g. `{nvidia}`. Sorted, no duplicates. Local providers (Ollama) are always allowed and never listed. |
 | `mcp_clients_allowed` | boolean | no | `false` | Whether members may connect MCP clients (Part 6). An MCP client sends what it reads to its own model, outside the gateway, so this is an admin's data-sharing decision. Checked on every MCP call (flows 52–55); turning it off stops every token at its next call. A PUT without the field keeps the current value. |
 | `redact_pii` | boolean | no | `true` | Whether the gateway replaces e-mail addresses, card numbers (Luhn-checked), SSN/CCCD numbers and phone numbers with placeholders (`[EMAIL]`, ...) before content goes to an **external** provider (flow 68, added in 00011). Providers inside Enclave always get the original. A PUT without the field keeps the current value. The gateway reads it with `coalesce(..., true)`, so a workspace without a row redacts too. |
+| `monthly_budget_microusd` | bigint | yes | | Cap on the workspace's model cost per calendar month (UTC), in millionths of a US dollar like `llm_usage.cost_microusd`; `CHECK (>= 0)`, at most 10¹² from the API. NULL = no cap (added in 00012, [ADR 0014](adr/0014-workspace-budgets.md)). Once the month's `llm_usage` costs reach it, the gateway uses only free routes, or refuses with 402 (flow 71). A PUT without the field keeps it; `null` removes it. |
 | `updated_by` | uuid | yes | | FK → `users`: the admin who saved it last; NULL if that account is gone. |
 | `updated_at` | timestamptz | no | `now()` | |
 
-No row means the default: no external provider, no MCP clients, PII redacted. Saving is an upsert
+No row means the default: no external provider, no MCP clients, PII redacted, no budget. Saving is an upsert
 (`INSERT ... ON CONFLICT (workspace_id) DO UPDATE`).
 
 ### mcp_tokens
@@ -479,7 +480,8 @@ cost and reliability can be measured per workspace. Written only by the gateway 
 | `created_at` | timestamptz | no | `now()` | |
 
 Index: `llm_usage_workspace_time_idx (workspace_id, created_at DESC)` — "usage of this workspace
-over time".
+over time". The budget check (flow 71) is a range scan on it: `workspace_id = $1 AND created_at
+>= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`.
 
 ### document_index
 

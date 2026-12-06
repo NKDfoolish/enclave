@@ -11,7 +11,7 @@ import httpx
 import openai
 from opentelemetry import propagate
 
-from rag.domain.documents import GatewayError, RateLimitedError
+from rag.domain.documents import BudgetExceededError, GatewayError, RateLimitedError
 
 WORKSPACE_HEADER = "X-Enclave-Workspace-ID"
 REQUEST_ID_HEADER = "X-Request-ID"
@@ -154,7 +154,10 @@ def _headers(workspace_id: str, request_id: str) -> dict[str, str]:
 
 
 def _status_error(operation: str, exc: openai.APIStatusError) -> GatewayError:
-    """Convert an HTTP error from the gateway into a GatewayError (RateLimitedError for 429)."""
+    """Convert an HTTP error from the gateway into a GatewayError.
+
+    429 becomes RateLimitedError and 402 BudgetExceededError, so callers can explain them.
+    """
     # The gateway's error body is {"error": {"code": ...}}; the client may hand over either the
     # whole body or just the inner object.
     body = exc.body if isinstance(exc.body, dict) else {}
@@ -163,6 +166,8 @@ def _status_error(operation: str, exc: openai.APIStatusError) -> GatewayError:
     message = f"{operation}: gateway answered {exc.status_code} {code}".strip()
     if exc.status_code == 429:
         return RateLimitedError(message, retry_after_s=_retry_after_s(exc.response))
+    if exc.status_code == 402:
+        return BudgetExceededError(message)
     return GatewayError(message, retryable=exc.status_code not in _PERMANENT_STATUSES)
 
 

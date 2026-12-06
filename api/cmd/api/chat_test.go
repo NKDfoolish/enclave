@@ -309,6 +309,16 @@ func TestConversations(t *testing.T) {
 		}
 	})
 
+	t.Run("a workspace over its monthly budget gets 403 budget_exceeded", func(t *testing.T) {
+		env.answerer.script(nil, 0, chatdomain.ErrBudgetExceeded)
+		conversationID := client.startConversation(workspaceID)
+
+		status, _, body := client.ask(workspaceID, conversationID, "How long do refunds take?")
+		if status != http.StatusForbidden || errorCode(body) != "budget_exceeded" {
+			t.Fatalf("status %d body %v", status, body)
+		}
+	})
+
 	t.Run("the answer's support verdict is stored and returned", func(t *testing.T) {
 		env.answerer.script(func(req chatapp.AnswerRequest) []chatapp.AnswerEvent {
 			events := citing(documentID)(req)

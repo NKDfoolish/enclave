@@ -58,3 +58,14 @@ class RateLimitedError(GatewayError):
     def __init__(self, message: str, retry_after_s: int):
         super().__init__(message, retryable=True)
         self.retry_after_s = retry_after_s
+
+
+class BudgetExceededError(GatewayError):
+    """The workspace used up its monthly AI budget and the model has no free route.
+
+    Retryable for the ingestion worker (the next month or a higher cap lets it through); an
+    answer reports it to the member instead.
+    """
+
+    def __init__(self, message: str):
+        super().__init__(message, retryable=True)

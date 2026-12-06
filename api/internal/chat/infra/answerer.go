@@ -94,6 +94,9 @@ func classify(err error) error {
 	if ragclient.IsQuestionBlocked(err) {
 		return fmt.Errorf("%w: %w", domain.ErrQuestionBlocked, err)
 	}
+	if ragclient.IsBudgetExceeded(err) {
+		return fmt.Errorf("%w: %w", domain.ErrBudgetExceeded, err)
+	}
 	switch status.Code(err) {
 	case codes.InvalidArgument:
 		return fmt.Errorf("%w: %w", domain.ErrInvalidQuestion, err)

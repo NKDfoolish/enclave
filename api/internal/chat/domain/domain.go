@@ -144,6 +144,9 @@ var (
 	ErrQuestionBlocked = errors.New("this question was refused by the safety check; rephrase it as a question about your documents")
 	// ErrAnswerUnavailable: the RAG service, the gateway or every model is unavailable.
 	ErrAnswerUnavailable = errors.New("answering is unavailable right now")
+	// ErrBudgetExceeded: the workspace used its monthly AI budget and the answering model has
+	// no free route.
+	ErrBudgetExceeded = errors.New("the workspace has used its monthly AI budget; an admin can raise it in the AI settings")
 	// ErrNoModelAllowed: the workspace's AI settings allow no provider for the configured
 	// model (e.g. only external models are configured and none is allowed).
 	ErrNoModelAllowed = errors.New("the workspace's AI settings allow no model for answering")

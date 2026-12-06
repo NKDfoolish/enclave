@@ -10,7 +10,7 @@ from rag.app.answering import AnswerDone, AnswerText, Found, InvalidQuestionErro
 from rag.app.library import DocumentText, DocumentUnavailableError, InvalidRequestError
 from rag.domain.answer import Passage, Source
 from rag.domain.chunks import Section
-from rag.domain.documents import GatewayError, RateLimitedError
+from rag.domain.documents import BudgetExceededError, GatewayError, RateLimitedError
 from rag.domain.safety import QuestionBlockedError
 from rag.transport.grpc_server import build_server
 
@@ -135,6 +135,19 @@ def test_a_blocked_question_is_invalid_argument_with_the_reason(serve):
     assert detail.Unpack(info)
     assert (info.reason, info.metadata["risk"]) == ("QUESTION_BLOCKED", "jailbreak")
     assert "0.99" not in raised.value.details(), "how close it came stays private"
+
+
+def test_an_answer_over_budget_is_failed_precondition_with_the_reason(serve):
+    error = BudgetExceededError("chat: gateway answered 402 budget_exceeded")
+
+    with pytest.raises(grpc.RpcError) as raised:
+        list(serve(FakeAnswerer(error=error)).Answer(ask(), metadata=AUTH, timeout=5))
+
+    assert raised.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+    [detail] = rpc_status.from_call(raised.value).details
+    info = error_details_pb2.ErrorInfo()
+    assert detail.Unpack(info)
+    assert info.reason == "BUDGET_EXCEEDED"
 
 
 def retry_delay_s(error: grpc.RpcError) -> int:
