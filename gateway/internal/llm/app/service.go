@@ -13,9 +13,17 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"enclave/gateway/internal/llm/domain"
 )
+
+// tracer names the spans this package starts. otel.Tracer is a no-op until cmd/ installs a
+// provider, so tests need no setup.
+var tracer = otel.Tracer("enclave/gateway/llm")
 
 // ChatStream is a provider's answer while it is being generated.
 type ChatStream interface {
@@ -52,6 +60,14 @@ type UsageRecorder interface {
 	Record(ctx context.Context, record domain.UsageRecord) error
 }
 
+// Metrics counts what the service does, for dashboards and alerts. Labels are aliases,
+// providers and outcomes, never workspaces or content.
+type Metrics interface {
+	ObserveCall(record domain.UsageRecord)
+	ObserveFallback(alias string)
+	ObserveRateLimited(kind domain.ModelKind)
+}
+
 // ChatOutput receives the answer. Begin is called exactly once, before the first chunk, with
 // the route that answers. From then on the gateway is committed to that route: an error can
 // only be reported to the caller mid-answer, never retried on another provider.
@@ -67,7 +83,9 @@ type Options struct {
 	Policies      Policies
 	Limiter       RateLimiter
 	Usage         UsageRecorder
-	Logger        *slog.Logger
+	// Metrics may be nil (tests); then nothing is counted.
+	Metrics Metrics
+	Logger  *slog.Logger
 	// FirstTokenTimeout bounds the wait for a provider's first output. It is short enough
 	// that a stuck provider leaves time to fall back to the next route.
 	FirstTokenTimeout time.Duration
@@ -82,6 +100,7 @@ type Service struct {
 	policies          Policies
 	limiter           RateLimiter
 	usage             UsageRecorder
+	metrics           Metrics
 	logger            *slog.Logger
 	firstTokenTimeout time.Duration
 	requestTimeout    time.Duration
@@ -90,6 +109,10 @@ type Service struct {
 
 // NewService builds the gateway service from opts.
 func NewService(opts Options) *Service {
+	metrics := opts.Metrics
+	if metrics == nil {
+		metrics = noMetrics{}
+	}
 	return &Service{
 		catalog:           opts.Catalog,
 		chatProviders:     opts.ChatProviders,
@@ -97,6 +120,7 @@ func NewService(opts Options) *Service {
 		policies:          opts.Policies,
 		limiter:           opts.Limiter,
 		usage:             opts.Usage,
+		metrics:           metrics,
 		logger:            opts.Logger,
 		firstTokenTimeout: opts.FirstTokenTimeout,
 		requestTimeout:    opts.RequestTimeout,
@@ -122,7 +146,7 @@ func (s *Service) Chat(ctx context.Context, call domain.Call, req domain.ChatReq
 	if err != nil {
 		return err
 	}
-	if err := s.takeRateLimit(ctx, call.WorkspaceID); err != nil {
+	if err := s.takeRateLimit(ctx, call.WorkspaceID, domain.KindChat); err != nil {
 		return err
 	}
 
@@ -142,6 +166,7 @@ func (s *Service) Chat(ctx context.Context, call domain.Call, req domain.ChatReq
 		}
 		lastErr = err
 		if i+1 < len(routes) {
+			s.metrics.ObserveFallback(alias.Name)
 			s.logger.WarnContext(ctx, "falling back to next provider",
 				slog.String("request_id", call.RequestID),
 				slog.String("model", alias.Name),
@@ -160,9 +185,11 @@ func (s *Service) chatAttempt(ctx context.Context, call domain.Call, alias domai
 	started := s.now()
 	counter := newTokenCounter(req)
 	var firstToken *time.Duration
+	ctx, span := startModelSpan(ctx, "chat", alias, route, attempt)
+	defer span.End()
 	defer func() {
 		usage, estimated := counter.usage(began)
-		s.record(ctx, domain.UsageRecord{
+		s.record(ctx, span, domain.UsageRecord{
 			Call:         call,
 			Kind:         domain.KindChat,
 			Alias:        alias.Name,
@@ -236,7 +263,7 @@ func (s *Service) Embed(ctx context.Context, call domain.Call, req domain.Embedd
 	if err != nil {
 		return domain.Embeddings{}, domain.Route{}, err
 	}
-	if err := s.takeRateLimit(ctx, call.WorkspaceID); err != nil {
+	if err := s.takeRateLimit(ctx, call.WorkspaceID, domain.KindEmbedding); err != nil {
 		return domain.Embeddings{}, domain.Route{}, err
 	}
 
@@ -244,6 +271,8 @@ func (s *Service) Embed(ctx context.Context, call domain.Call, req domain.Embedd
 	defer cancel()
 
 	route := routes[0] // embedding aliases have exactly one route (see domain.NewCatalog)
+	ctx, span := startModelSpan(ctx, "embeddings", alias, route, 1)
+	defer span.End()
 	providerReq := req
 	providerReq.Inputs = route.PrefixInputs(req.Inputs, req.InputType)
 	started := s.now()
@@ -258,7 +287,7 @@ func (s *Service) Embed(ctx context.Context, call domain.Call, req domain.Embedd
 		usage.InputTokens = domain.EstimateTokens(totalRunes(req.Inputs))
 		estimated = true
 	}
-	s.record(ctx, domain.UsageRecord{
+	s.record(ctx, span, domain.UsageRecord{
 		Call:         call,
 		Kind:         domain.KindEmbedding,
 		Alias:        alias.Name,
@@ -297,16 +326,33 @@ func (s *Service) allowedRoutes(ctx context.Context, workspaceID uuid.UUID, alia
 }
 
 // takeRateLimit takes one request from the workspace's rate limit, or returns a RateLimitError.
-func (s *Service) takeRateLimit(ctx context.Context, workspaceID uuid.UUID) error {
+func (s *Service) takeRateLimit(ctx context.Context, workspaceID uuid.UUID, kind domain.ModelKind) error {
 	allowed, retryAfter, err := s.limiter.Allow(ctx, workspaceID)
 	if err != nil {
 		// Fail closed: without the limiter nothing stops one workspace from running up cost.
 		return fmt.Errorf("check rate limit: %w", err)
 	}
 	if !allowed {
+		s.metrics.ObserveRateLimited(kind)
 		return &domain.RateLimitError{RetryAfter: retryAfter}
 	}
 	return nil
+}
+
+// startModelSpan starts the client span of one provider call, named and labelled after the
+// OpenTelemetry GenAI conventions ("chat llama3.2:3b"). It never holds prompt or answer text.
+func startModelSpan(ctx context.Context, operation string, alias domain.Alias, route domain.Route, attempt int) (context.Context, trace.Span) {
+	return tracer.Start(ctx, operation+" "+route.Model,
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(
+			attribute.String("gen_ai.operation.name", operation),
+			attribute.String("gen_ai.provider.name", route.Provider.Name),
+			attribute.String("gen_ai.request.model", route.Model),
+			attribute.String("enclave.model_alias", alias.Name),
+			attribute.Bool("enclave.provider_external", route.Provider.External),
+			attribute.Int("enclave.attempt", attempt),
+		),
+	)
 }
 
 // hasChatProvider reports whether a chat client is configured for the named provider.
@@ -322,8 +368,21 @@ func (s *Service) hasEmbedder(name string) bool {
 }
 
 // record stores a usage record even when the caller has gone away: the provider may already
-// have charged for the tokens. It logs the attempt without any prompt or answer text.
-func (s *Service) record(ctx context.Context, record domain.UsageRecord) {
+// have charged for the tokens. It logs the attempt without any prompt or answer text, counts
+// it in the metrics and adds the outcome to the attempt's span.
+func (s *Service) record(ctx context.Context, span trace.Span, record domain.UsageRecord) {
+	span.SetAttributes(
+		attribute.String("enclave.status", string(record.Status)),
+		attribute.Int("gen_ai.usage.input_tokens", record.Usage.InputTokens),
+		attribute.Int("gen_ai.usage.output_tokens", record.Usage.OutputTokens),
+		attribute.Bool("enclave.tokens_estimated", record.Estimated),
+		attribute.Int64("enclave.cost_microusd", record.CostMicroUSD),
+	)
+	if record.Status != domain.AttemptOK {
+		span.SetStatus(codes.Error, record.ErrorCode)
+	}
+	s.metrics.ObserveCall(record)
+
 	level := slog.LevelInfo
 	if record.Status != domain.AttemptOK {
 		level = slog.LevelWarn
@@ -350,3 +409,15 @@ func (s *Service) record(ctx context.Context, record domain.UsageRecord) {
 		s.logger.ErrorContext(ctx, "store usage record", slog.String("request_id", record.Call.RequestID), slog.Any("err", err))
 	}
 }
+
+// noMetrics is used when no Metrics were given.
+type noMetrics struct{}
+
+// ObserveCall does nothing.
+func (noMetrics) ObserveCall(domain.UsageRecord) {}
+
+// ObserveFallback does nothing.
+func (noMetrics) ObserveFallback(string) {}
+
+// ObserveRateLimited does nothing.
+func (noMetrics) ObserveRateLimited(domain.ModelKind) {}

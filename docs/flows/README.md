@@ -23,6 +23,7 @@ object) is described in [docs/database.md](../database.md).
 | [inference.md](inference.md) | Self-hosted models: vLLM behind the gateway, switching, benchmark | 48–50 |
 | [mcp.md](mcp.md) | MCP server: personal tokens, connecting a client, the two tools, access ending | 51–55 |
 | [agent.md](agent.md) | Agent: tasks, a run's steps, approval, executing an action, resume, cancel, evaluation | 56–62 |
+| [operations.md](operations.md) | Observability, safety, cost and recovery across services | 64– |
 
 ## Every flow
 
@@ -91,6 +92,8 @@ object) is described in [docs/database.md](../database.md).
 | 61 | [Cancel a task](agent.md#61-cancel-a-task) | `POST .../agent/tasks/{task}/cancel` | `CancelTask` |
 | 62 | [Agent evaluation](agent.md#62-agent-evaluation) | `make agent-eval` | `agent/eval/run.py` |
 | 63 | [A rate limit reaches the caller](chat.md#63-a-rate-limit-reaches-the-caller) | gateway 429 during chat, MCP tools or an agent run | `RateLimitedError`, `ragclient.RetryDelay`, `RATE_LIMIT_RETRY` |
+| 64 | [A question as one trace](operations.md#64-a-question-as-one-trace) | every traced request | `internal/platform/telemetry`, `rag/src/rag/infra/telemetry.py` |
+| 65 | [Metrics scrape and alerts](operations.md#65-metrics-scrape-and-alerts) | Prometheus, every 10 s | `observability/prometheus.yaml`, `alerts.yaml` |
 
 ## Components
 

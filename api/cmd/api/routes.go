@@ -7,6 +7,7 @@ import (
 	"net/url"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 
 	agentapp "enclave/api/internal/agent/app"
 	agentdomain "enclave/api/internal/agent/domain"
@@ -24,6 +25,7 @@ import (
 	workspaceapp "enclave/api/internal/workspace/app"
 	workspacetransport "enclave/api/internal/workspace/transport"
 	"enclave/internal/platform/httpserver"
+	"enclave/internal/platform/telemetry"
 	"enclave/web"
 )
 
@@ -39,7 +41,7 @@ type services struct {
 }
 
 // routes is the single place to see every endpoint the Core API exposes.
-func routes(cfg config.Config, logger *slog.Logger, svc services) http.Handler {
+func routes(cfg config.Config, logger *slog.Logger, svc services, registry prometheus.Registerer) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", diagnostics.Health)
@@ -63,11 +65,15 @@ func routes(cfg config.Config, logger *slog.Logger, svc services) http.Handler {
 	// web.Handler rejects methods other than GET and HEAD itself.
 	mux.Handle("/", web.Handler(origin(cfg.ObjectStore.PublicEndpoint)))
 
-	// Outermost first: every request gets an ID, is logged, and panics become logged 500s.
+	// Outermost first: every request gets an ID, a trace span, is logged, and panics become
+	// logged 500s. Tracing sits inside RequestID (which copies the request) and metrics next to
+	// the mux, so both see the route pattern the mux matched.
 	return httpserver.Chain(mux,
 		httpserver.RequestID,
+		telemetry.HTTPTracing,
 		httpserver.AccessLog(logger),
 		httpserver.Recover(logger),
+		telemetry.HTTPMetrics(registry),
 	)
 }
 

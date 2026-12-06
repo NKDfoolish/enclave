@@ -16,17 +16,21 @@ import json
 import logging
 import operator
 import re
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Protocol, TypedDict
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import RetryPolicy, interrupt
+from opentelemetry import trace
+from opentelemetry.trace import StatusCode
 
-from agent.app import prompts
+from agent.app import metrics, prompts
 from agent.domain.actions import ACTION_SAVE_DRAFT, DraftArgs, args_hash, requires_approval
 from agent.domain.run import (
     COMPLETED,
@@ -40,6 +44,8 @@ from agent.domain.run import (
 )
 
 logger = logging.getLogger(__name__)
+# The OpenTelemetry API is a no-op until the entry point installs a provider.
+tracer = trace.get_tracer("agent.graph")
 
 # How much the agent reads: enough to compare a few policies, small enough for a local model.
 MAX_QUERIES = 3
@@ -364,17 +370,32 @@ def _guarded(name: str, node: Any) -> Any:
     """
 
     async def run(state: State, runtime: Runtime[RunContext]) -> dict:
-        """Run the step and turn a permanent failure into a failed status."""
-        try:
-            return await node(state, runtime)
-        except RunFailedError as exc:
-            logger.info("run %s failed at %s: %s", runtime.context.task_id, name, exc)
-            return {
-                "status": FAILED,
-                "error": str(exc),
-                "pending_action": None,
-                "steps": [_step(name, f"failed: {exc}")],
-            }
+        """Run the step in its own span and turn a permanent failure into a failed status."""
+        started = time.monotonic()
+        with tracer.start_as_current_span(f"agent step {name}") as span:
+            try:
+                result = await node(state, runtime)
+            except RunFailedError as exc:
+                metrics.STEPS.labels(name, "failed").inc()
+                span.set_status(StatusCode.ERROR, "run failed")
+                logger.info("run %s failed at %s: %s", runtime.context.task_id, name, exc)
+                return {
+                    "status": FAILED,
+                    "error": str(exc),
+                    "pending_action": None,
+                    "steps": [_step(name, f"failed: {exc}")],
+                }
+            except GraphInterrupt:
+                # interrupt() pauses the run for approval; it is how the step works, not an error.
+                metrics.STEPS.labels(name, "ok").inc()
+                raise
+            except Exception:
+                metrics.STEPS.labels(name, "raised").inc()
+                raise
+            finally:
+                metrics.STEP_SECONDS.labels(name).observe(time.monotonic() - started)
+        metrics.STEPS.labels(name, "ok").inc()
+        return result
 
     return run
 

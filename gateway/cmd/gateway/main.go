@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
+	"time"
 
 	"enclave/gateway/internal/config"
 	"enclave/gateway/internal/llm/app"
@@ -23,11 +25,12 @@ import (
 	"enclave/internal/platform/httpserver"
 	"enclave/internal/platform/postgres"
 	"enclave/internal/platform/redis"
+	"enclave/internal/platform/telemetry"
 )
 
 // main runs the gateway and exits with status 1 if it fails.
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	logger := slog.New(telemetry.NewLogHandler(slog.NewJSONHandler(os.Stdout, nil)))
 	if err := run(logger); err != nil {
 		logger.Error("gateway exited", "err", err)
 		os.Exit(1)
@@ -46,6 +49,12 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 
+	shutdownTracing, err := telemetry.SetupTracing(context.Background(), "gateway")
+	if err != nil {
+		return err
+	}
+	defer flushTraces(logger, shutdownTracing)
+
 	pool, err := postgres.Connect(context.Background(), cfg.DatabaseURL)
 	if err != nil {
 		return err
@@ -62,7 +71,8 @@ func run(logger *slog.Logger) error {
 		}
 	}()
 
-	chatProviders, embedders := buildProviders(catalog.Providers, newProviderHTTPClient(), logger)
+	registry := telemetry.NewRegistry()
+	chatProviders, embedders := buildProviders(catalog.Providers, newProviderHTTPClients(), logger)
 	service := app.NewService(app.Options{
 		Catalog:           catalog.Models,
 		ChatProviders:     chatProviders,
@@ -70,6 +80,7 @@ func run(logger *slog.Logger) error {
 		Policies:          infra.NewPolicies(pool),
 		Limiter:           infra.NewRateLimiter(redisClient, cfg.RateLimitPerMinute, cfg.RateLimitBurst),
 		Usage:             infra.NewUsageRecorder(pool),
+		Metrics:           infra.NewMetrics(registry),
 		Logger:            logger,
 		FirstTokenTimeout: cfg.FirstTokenTimeout,
 		RequestTimeout:    cfg.RequestTimeout,
@@ -83,13 +94,30 @@ func run(logger *slog.Logger) error {
 		stop()
 	}()
 
-	return httpserver.Run(ctx, logger, cfg.HTTPAddr, routes(cfg, logger, service), cfg.ShutdownTimeout)
+	var background sync.WaitGroup
+	defer background.Wait()
+	background.Go(func() {
+		if err := telemetry.ServeMetrics(ctx, logger, cfg.MetricsAddr, registry); err != nil {
+			logger.Error("metrics server", "err", err)
+		}
+	})
+
+	return httpserver.Run(ctx, logger, cfg.HTTPAddr, routes(cfg, logger, service, registry), cfg.ShutdownTimeout)
+}
+
+// flushTraces sends the spans still buffered before the process exits.
+func flushTraces(logger *slog.Logger, shutdown func(context.Context) error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := shutdown(ctx); err != nil {
+		logger.Warn("flush traces", "err", err)
+	}
 }
 
 // buildProviders creates one adapter per configured provider. A provider whose API key is
 // not set is left out with a log line: its routes are skipped, and aliases fall back to the
 // providers that are available.
-func buildProviders(providers []config.ProviderConfig, httpClient *http.Client, logger *slog.Logger) (map[string]app.ChatProvider, map[string]app.Embedder) {
+func buildProviders(providers []config.ProviderConfig, clients providerHTTPClients, logger *slog.Logger) (map[string]app.ChatProvider, map[string]app.Embedder) {
 	chatProviders := map[string]app.ChatProvider{}
 	embedders := map[string]app.Embedder{}
 	for _, p := range providers {
@@ -103,6 +131,10 @@ func buildProviders(providers []config.ProviderConfig, httpClient *http.Client, 
 		}
 
 		baseURL := p.EffectiveBaseURL()
+		httpClient := clients.internal
+		if p.External {
+			httpClient = clients.external
+		}
 		switch p.Kind {
 		case config.KindOpenAI:
 			client := openai.New(openai.Options{
@@ -121,12 +153,23 @@ func buildProviders(providers []config.ProviderConfig, httpClient *http.Client, 
 	return chatProviders, embedders
 }
 
-// newProviderHTTPClient is shared by every adapter. It has no overall timeout because
-// answers stream for as long as they need; contexts bound each call instead. It keeps more
-// idle connections per provider than the default (2), since the gateway sends many
-// concurrent requests to the same few hosts.
-func newProviderHTTPClient() *http.Client {
+// providerHTTPClients are the HTTP clients the adapters share: one for providers inside
+// Enclave (Ollama, vLLM), which continue our traces, and one for external providers, which get
+// client spans on our side but no trace headers.
+type providerHTTPClients struct {
+	internal *http.Client
+	external *http.Client
+}
+
+// newProviderHTTPClients builds both clients. They have no overall timeout because answers
+// stream for as long as they need; contexts bound each call instead. They keep more idle
+// connections per provider than the default (2), since the gateway sends many concurrent
+// requests to the same few hosts.
+func newProviderHTTPClients() providerHTTPClients {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = 64
-	return &http.Client{Transport: transport}
+	return providerHTTPClients{
+		internal: &http.Client{Transport: telemetry.TracedTransport(transport)},
+		external: &http.Client{Transport: telemetry.ExternalTransport(transport)},
+	}
 }

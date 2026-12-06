@@ -6,6 +6,7 @@ task's budget.
 """
 
 import openai
+from opentelemetry import propagate
 
 from agent.app.graph import Completion
 from agent.domain.run import RateLimitedError, RunFailedError, TransientError
@@ -43,6 +44,9 @@ class Gateway:
         headers = {WORKSPACE_HEADER: workspace_id}
         if request_id:
             headers[REQUEST_ID_HEADER] = request_id
+        # The gateway continues the run's trace. Added by hand: openai 3 sends through httpx2,
+        # which the OpenTelemetry httpx instrumentation does not patch.
+        propagate.inject(headers)
         try:
             raw = await self._client.chat.completions.with_raw_response.create(
                 model=self._model,

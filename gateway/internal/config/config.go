@@ -16,7 +16,9 @@ const minServiceTokenLength = 16
 
 type Config struct {
 	// HTTPAddr is where the gateway listens, e.g. ":8090". Only internal services reach it.
-	HTTPAddr        string
+	HTTPAddr string
+	// MetricsAddr serves Prometheus metrics on a listener of its own, e.g. "127.0.0.1:9102".
+	MetricsAddr     string
 	ShutdownTimeout time.Duration
 	DatabaseURL     string
 	RedisURL        string
@@ -39,6 +41,7 @@ func Load() (Config, error) {
 
 	cfg := Config{
 		HTTPAddr:           r.String("GATEWAY_HTTP_ADDR", ":8090"),
+		MetricsAddr:        r.String("GATEWAY_METRICS_ADDR", "127.0.0.1:9102"),
 		ShutdownTimeout:    r.Duration("GATEWAY_SHUTDOWN_TIMEOUT", 10*time.Second),
 		DatabaseURL:        r.Required("DATABASE_URL"),
 		RedisURL:           r.Required("REDIS_URL"),

@@ -12,11 +12,15 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"enclave/internal/platform/env"
 	"enclave/internal/platform/httpserver"
+	"enclave/internal/platform/telemetry"
 	"enclave/mcp/internal/coreapi"
 	"enclave/mcp/internal/tools"
 )
@@ -25,6 +29,8 @@ import (
 type config struct {
 	// HTTPAddr is where MCP clients connect, e.g. ":8070".
 	HTTPAddr string
+	// MetricsAddr serves Prometheus metrics on a listener of its own.
+	MetricsAddr string
 	// CoreAPIURL is the Core API's base URL.
 	CoreAPIURL string
 	// CoreAPITimeout bounds one call to the Core API, a document read included.
@@ -34,7 +40,7 @@ type config struct {
 
 // main runs the MCP server and exits with status 1 if it fails.
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	logger := slog.New(telemetry.NewLogHandler(slog.NewJSONHandler(os.Stdout, nil)))
 	if err := run(logger); err != nil {
 		logger.Error("mcp server exited", "err", err)
 		os.Exit(1)
@@ -56,9 +62,33 @@ func run(logger *slog.Logger) error {
 		stop()
 	}()
 
+	shutdownTracing, err := telemetry.SetupTracing(context.Background(), "mcp")
+	if err != nil {
+		return err
+	}
+	defer flushTraces(logger, shutdownTracing)
+
+	registry := telemetry.NewRegistry()
+	var background sync.WaitGroup
+	defer background.Wait()
+	background.Go(func() {
+		if err := telemetry.ServeMetrics(ctx, logger, cfg.MetricsAddr, registry); err != nil {
+			logger.Error("metrics server", "err", err)
+		}
+	})
+
 	core := coreapi.New(cfg.CoreAPIURL, cfg.CoreAPITimeout)
 	logger.Info("mcp server starting", "addr", cfg.HTTPAddr, "core_api", cfg.CoreAPIURL)
-	return httpserver.Run(ctx, logger, cfg.HTTPAddr, routes(core, logger), cfg.ShutdownTimeout)
+	return httpserver.Run(ctx, logger, cfg.HTTPAddr, routes(core, logger, registry), cfg.ShutdownTimeout)
+}
+
+// flushTraces sends the spans still buffered before the process exits.
+func flushTraces(logger *slog.Logger, shutdown func(context.Context) error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := shutdown(ctx); err != nil {
+		logger.Warn("flush traces", "err", err)
+	}
 }
 
 // loadConfig reads the config from the environment and reports every invalid setting at once.
@@ -66,6 +96,7 @@ func loadConfig() (config, error) {
 	var r env.Reader
 	cfg := config{
 		HTTPAddr:        r.String("MCP_HTTP_ADDR", ":8070"),
+		MetricsAddr:     r.String("MCP_METRICS_ADDR", "127.0.0.1:9103"),
 		CoreAPIURL:      r.String("MCP_CORE_API_URL", "http://localhost:8080"),
 		CoreAPITimeout:  r.Duration("MCP_CORE_API_TIMEOUT", 45*time.Second),
 		ShutdownTimeout: r.Duration("MCP_SHUTDOWN_TIMEOUT", 10*time.Second),
@@ -80,7 +111,7 @@ func loadConfig() (config, error) {
 }
 
 // routes lists every endpoint of the MCP server.
-func routes(core tools.Core, logger *slog.Logger) http.Handler {
+func routes(core tools.Core, logger *slog.Logger, registry prometheus.Registerer) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		httpserver.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -88,9 +119,11 @@ func routes(core tools.Core, logger *slog.Logger) http.Handler {
 	mux.Handle("/mcp", tools.Handler(core, logger))
 	return httpserver.Chain(mux,
 		httpserver.RequestID,
+		telemetry.HTTPTracing,
 		forwardRequestID,
 		httpserver.AccessLog(logger),
 		httpserver.Recover(logger),
+		telemetry.HTTPMetrics(registry),
 	)
 }
 

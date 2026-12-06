@@ -1,0 +1,71 @@
+# Alert rules, evaluated by Prometheus (see them firing at http://localhost:9090/alerts or in
+# Grafana). Locally nothing is notified; a deployment adds Alertmanager to page someone.
+#
+# Each rule waits ("for") long enough that one slow request or a deploy does not page anyone.
+groups:
+  - name: enclave
+    rules:
+      - alert: OutboxJobsDead
+        expr: sum by (kind) (outbox_jobs_dead) > 0
+        for: 1m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $value }} outbox job(s) of kind {{ $labels.kind }} ran out of attempts"
+          description: "They wait for a human: see docs/runbooks/dead-jobs.md."
+
+      - alert: OutboxBacklogOld
+        expr: max by (kind) (outbox_oldest_pending_seconds) > 600
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "The oldest {{ $labels.kind }} job has waited over 10 minutes"
+          description: "The outbox worker is stuck or failing; check the API logs."
+
+      - alert: IngestDeadLetters
+        expr: rag_ingest_dead_letters > 0
+        for: 1m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $value }} document(s) in the ingestion dead-letter stream"
+          description: "See docs/runbooks/dead-jobs.md to inspect and requeue them."
+
+      - alert: IngestBacklog
+        expr: rag_ingest_waiting + rag_ingest_pending > 20
+        for: 10m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $value }} documents wait to be indexed"
+          description: "The ingestion worker is down or too slow; documents stay unsearchable."
+
+      - alert: HighServerErrorRate
+        expr: |
+          sum by (job) (rate(http_server_requests_total{code=~"5.."}[5m]))
+            / sum by (job) (rate(http_server_requests_total[5m])) > 0.05
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.job }}: more than 5% of requests fail with 5xx"
+
+      - alert: SlowAnswers
+        expr: histogram_quantile(0.95, sum by (le) (rate(rag_answer_duration_seconds_bucket[10m]))) > 30
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: "95% of answers take up to {{ $value | humanizeDuration }}"
+
+      - alert: ModelProviderFailing
+        expr: |
+          sum by (provider) (rate(gateway_model_calls_total{status="failed"}[5m]))
+            / sum by (provider) (rate(gateway_model_calls_total[5m])) > 0.2
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "Provider {{ $labels.provider }}: over 20% of calls fail"
+          description: "Fallback routes hide this from members until the last route fails too."
+
+      - alert: ServiceDown
+        expr: up == 0
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: "Prometheus cannot scrape {{ $labels.job }}"

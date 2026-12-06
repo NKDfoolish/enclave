@@ -19,6 +19,9 @@ class Config:
     """Settings for the RAG service and worker, read from the environment."""
 
     grpc_listen: str
+    # Where Prometheus scrapes this process; the server and the worker need different ports.
+    metrics_listen: str
+    worker_metrics_listen: str
     database_url: str
     redis_url: str
     qdrant_url: str
@@ -61,6 +64,8 @@ def load() -> Config:
 
     config = Config(
         grpc_listen=os.environ.get("RAG_GRPC_LISTEN", "127.0.0.1:50051"),
+        metrics_listen=os.environ.get("RAG_METRICS_LISTEN", "127.0.0.1:9104"),
+        worker_metrics_listen=os.environ.get("RAG_WORKER_METRICS_LISTEN", "127.0.0.1:9105"),
         database_url=required("DATABASE_URL"),
         redis_url=required("REDIS_URL"),
         qdrant_url=os.environ.get("QDRANT_URL", "http://localhost:6333"),

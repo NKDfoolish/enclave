@@ -17,6 +17,8 @@ import (
 type Config struct {
 	// HTTPAddr is where the public HTTP API listens, e.g. ":8080".
 	HTTPAddr string
+	// MetricsAddr serves Prometheus metrics on a listener of its own, e.g. "127.0.0.1:9101".
+	MetricsAddr string
 	// ShutdownTimeout bounds how long in-flight requests may finish after SIGTERM.
 	ShutdownTimeout time.Duration
 	// RAGAddr is the RAG service gRPC address, e.g. "localhost:50051".
@@ -56,6 +58,7 @@ func Load() (Config, error) {
 
 	cfg := Config{
 		HTTPAddr:          r.String("API_HTTP_ADDR", ":8080"),
+		MetricsAddr:       r.String("API_METRICS_ADDR", "127.0.0.1:9101"),
 		ShutdownTimeout:   r.Duration("API_SHUTDOWN_TIMEOUT", 10*time.Second),
 		RAGServiceToken:   r.Required("RAG_SERVICE_TOKEN"),
 		RAGAddr:           r.String("RAG_GRPC_ADDR", "localhost:50051"),

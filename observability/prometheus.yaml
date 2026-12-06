@@ -1,0 +1,23 @@
+# Prometheus scrapes each service's metrics listener. The services run on the host during
+# development, so targets are host.docker.internal; in a deployment they would be found by
+# service discovery (ECS, Kubernetes) instead of a fixed list.
+global:
+  scrape_interval: 10s
+  evaluation_interval: 10s
+
+rule_files:
+  - /etc/prometheus/alerts.yaml
+
+scrape_configs:
+  - job_name: api
+    static_configs: [{ targets: ["host.docker.internal:9101"] }]
+  - job_name: gateway
+    static_configs: [{ targets: ["host.docker.internal:9102"] }]
+  - job_name: mcp
+    static_configs: [{ targets: ["host.docker.internal:9103"] }]
+  - job_name: rag
+    static_configs: [{ targets: ["host.docker.internal:9104"] }]
+  - job_name: rag-worker
+    static_configs: [{ targets: ["host.docker.internal:9105"] }]
+  - job_name: agent
+    static_configs: [{ targets: ["host.docker.internal:9106"] }]

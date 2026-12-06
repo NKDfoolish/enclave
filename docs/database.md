@@ -136,6 +136,7 @@ erDiagram
         timestamptz locked_until
         uuid lease_token
         timestamptz dead_at
+        text trace_parent
     }
     workspace_ai_settings {
         uuid workspace_id PK,FK
@@ -331,6 +332,7 @@ payloads: [outbox flows](flows/outbox.md).
 | `last_error` | text | yes | | The handler's last error, for whoever investigates. |
 | `dead_at` | timestamptz | yes | | Set after 10 failed attempts: the job stops retrying and waits for a human. |
 | `created_at` | timestamptz | no | `now()` | When the change that needed the job committed. |
+| `trace_parent` | text | yes | | W3C `traceparent` of the request that enqueued the job (`00-<trace id>-<span id>-01`). The worker starts the job's span as its child, so an upload and its content check, indexing and retries are one trace (flow 64). NULL when nothing was traced. An ID only, no content. |
 
 A finished job is **deleted**, so the table holds only pending, running and dead jobs.
 
@@ -541,6 +543,7 @@ Index: `conversation_messages_conversation_idx (conversation_id, id)` — load a
 | `00006_rag_provenance_and_backfill.sql` | `conversation_messages.source_document_ids`, `document_index.indexed_title`; queues a `document.sync_search_index` job for every ready document (data migration) |
 | `00007_mcp_access.sql` | `workspace_ai_settings.mcp_clients_allowed`, `mcp_tokens` |
 | `00008_agent.sql` | `agent_tasks`, `agent_approvals`, `mcp_tokens.kind` and `task_id`, schema `agent_checkpoints` |
+| `00009_outbox_trace_context.sql` | `outbox_jobs.trace_parent` |
 
 ---
 
@@ -554,7 +557,7 @@ key are linked.
 | `auth:revoked-family:{fid}` | string | `"1"` | 7 days (the refresh token's lifetime) | Core API `identity` | The login family `fid` is logged out or was stolen: every access and refresh token carrying it is rejected (flows 8–10). Redis down → requests fail closed (500). |
 | `auth:used-refresh:{jti}` | string | Unix ms of the first use | remaining life of that refresh token | Core API `identity` | Detects refresh-token reuse with `SET NX GET`: a second use within 10 s is a race between tabs (409); later, a stolen copy (flow 9). |
 | `gateway:ratelimit:{workspace_id}` | hash | `tokens` (float), `at` (Redis ms) | until a full refill, then the default state | gateway Lua script | Token bucket, capacity 20, refill 1/s, per workspace (flow 36). |
-| `rag:ingest` | stream | entries `{document_id}` | entries are `XDEL`ed once handled | Core API outbox worker (`XADD`), RAG worker (`XACK`/`XDEL`) | Which documents to sync into the index (flows 38–40). Consumer group `indexers`, created at offset 0 so earlier entries are processed. |
+| `rag:ingest` | stream | entries `{document_id, traceparent?}` | entries are `XDEL`ed once handled | Core API outbox worker (`XADD`), RAG worker (`XACK`/`XDEL`) | Which documents to sync into the index (flows 38–40). Consumer group `indexers`, created at offset 0 so earlier entries are processed. `traceparent` (present when the change was traced) lets the worker continue the same trace (flow 64). |
 | `rag:ingest:dead` | stream | `{document_id, message_id, error}` | `MAXLEN ~100000` | RAG worker | Messages that failed 5 deliveries, kept for a human (flow 40). |
 
 ## Qdrant

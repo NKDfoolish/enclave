@@ -161,11 +161,12 @@ service needs it.
 | `httpserver` | Middleware chain, `ReadJSON`, `WriteJSON`, `WriteError`, graceful `Run` | Core API, gateway, MCP server |
 | `postgres` | Opens the pgx pool; recognises Postgres errors (unique violation, ...) for infra to translate | Core API, gateway |
 | `redis` | Opens the go-redis client for short-lived shared state | Core API, gateway |
-| `outbox` | `Enqueue(tx, job)` and the leasing `Worker` ([flow 27](flows/outbox.md)) | Core API |
+| `outbox` | `Enqueue(tx, job)` and the leasing `Worker` ([flow 27](flows/outbox.md)); stores the enqueuing trace with the job and runs it in a child span; `RegisterMetrics` counts runs and reports the queue (pending, dead, oldest) on each scrape | Core API |
 | `objectstore` | S3 client: presign PUT/GET, HEAD, GET, DELETE | Core API |
 | `securetoken` | Random token + SHA-256 hash (invitation links, MCP tokens) | Core API |
 | `email` | Normalise and validate an address | Core API |
 | `env` | Reads environment variables and collects every problem, so startup reports all of them at once | every service's config |
+| `telemetry` | `SetupTracing` (OTLP exporter + W3C propagator), `HTTPTracing` and `TracedTransport`/`ExternalTransport` (spans in and out), `HTTPMetrics` (RED metrics per route), `NewRegistry` and `ServeMetrics` (a private `/metrics` listener), `LogHandler` (adds `trace_id` to log lines). [ADR 0011](adr/0011-observability.md) | Core API, gateway, MCP server |
 | `testenv` | Gives integration tests the real Postgres, Redis and storage from `TEST_*` variables; skips locally if missing, fails in CI | integration tests |
 
 ## 4. LLM Gateway
@@ -200,6 +201,14 @@ The ports `app` declares (`app/service.go`): `ChatProvider`, `Embedder`, `Polici
 use case: `transport` passes an `sseOutput` (streams) or a `collectOutput` (one JSON body), and
 `app` only calls `Begin(route)` and `Write(chunk)`. Calling `Begin` is the commit point after
 which no fallback happens ([flows 29–33](flows/gateway.md)).
+
+`app` also declares `Metrics` (`ObserveCall`, `ObserveFallback`, `ObserveRateLimited`), which
+`infra/metrics.go` implements with Prometheus counters and histograms (calls by outcome, tokens,
+cost, duration, time to first token, fallbacks, rate-limited requests; labels are aliases and
+providers, never workspaces). Each provider attempt runs in a client span named after the
+OpenTelemetry GenAI conventions (`chat llama3.2:3b`, attributes `gen_ai.*` and `enclave.*`).
+Providers inside Enclave get the trace headers; external ones get none
+(`telemetry.ExternalTransport`).
 
 The same openai adapter serves every OpenAI-compatible server, including Enclave's own vLLM
 servers (providers `vllm-chat`, `vllm-embed`). Their address comes from `base_url_env` when set
@@ -274,6 +283,15 @@ flowchart TB
     indexer -->|"Embedder"| gwc
     indexer -->|"ChunkIndex"| vec
 ```
+
+Telemetry ([ADR 0011](adr/0011-observability.md)): `infra/telemetry.py` installs the tracer
+provider, the httpx instrumentation (Qdrant calls) and the `trace_id` log filter, and serves
+`/metrics` (server `:9104`, worker `:9105`). The gRPC server's interceptor continues the Core
+API's trace; `Answerer` adds `retrieve` and `generate` spans; `infra/gateway.py` sends the
+`traceparent` header itself, because openai 3 uses `httpx2`. `transport/metrics.py` counts
+answers and searches by outcome; `worker.py` counts document syncs and starts each message's
+span from the `traceparent` in the stream entry; `queue.BacklogCollector` reports the stream's
+waiting, pending and dead-letter counts on each scrape.
 
 ## 5a. MCP server
 
@@ -350,6 +368,8 @@ flowchart LR
 | `infra/gateway.py` | Chat completions with the agent's gateway token; reads the cost header; 429 becomes `RateLimitedError`. |
 | `infra/checkpoints.py` | Connection pool with `search_path=agent_checkpoints`; runs the library's `setup()`. |
 | `transport/http.py` | `/runs` API for the Core API (`runner.go` is its client). |
+| `app/metrics.py` | Prometheus counters: runs by the status they stopped in, steps by outcome, step duration. Every step runs in an `agent step <name>` span, every run in an `agent run` span. |
+| `infra/telemetry.py` | Tracer provider, `trace_id` log filter, `/metrics` on `:9106`. The gateway and MCP clients add `traceparent` themselves (both use `httpx2`). |
 | `eval/` | Sample policies, fixed cases, and the end-to-end runner (`make agent-eval`). |
 
 ## 6. Domain model

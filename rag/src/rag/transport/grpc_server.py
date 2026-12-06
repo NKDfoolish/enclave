@@ -2,6 +2,7 @@
 
 import hmac
 import logging
+import time
 from concurrent import futures
 
 import grpc
@@ -9,6 +10,7 @@ from enclave.rag.v1 import rag_pb2, rag_pb2_grpc
 from google.protobuf import any_pb2
 from google.rpc import code_pb2, error_details_pb2, status_pb2
 from grpc_status import rpc_status
+from opentelemetry.instrumentation.grpc import server_interceptor
 
 from rag.app.answering import (
     Answerer,
@@ -26,6 +28,7 @@ from rag.app.library import (
 )
 from rag.domain.answer import Turn
 from rag.domain.documents import GatewayError, ParseError, RateLimitedError
+from rag.transport import metrics
 
 SERVICE_NAME = "rag"
 
@@ -66,23 +69,32 @@ class RagService(rag_pb2_grpc.RagServiceServicer):
             request_id=request.request_id,
         )
         events = self._answerer.answer(question)
+        started = time.monotonic()
+        outcome = "answered"
         try:
             for event in events:
                 if not context.is_active():
                     # The Core API cancelled (its caller hung up). Closing the generator
                     # closes the model stream, which tells the gateway to stop the provider.
                     log.info("answer %s cancelled by the caller", request.request_id)
+                    outcome = "cancelled"
                     return
+                if isinstance(event, SourcesFound) and not event.sources:
+                    outcome = "no_sources"
                 yield _to_proto(event)
         except InvalidQuestionError as exc:
+            outcome = "invalid"
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
         except GatewayError as exc:
             # Not retryable means a setting blocks the call (e.g. the workspace allows no
             # provider for the model): the Core API reports it instead of retrying.
+            outcome = metrics.gateway_outcome(exc)
             log.warning("answer %s: %s", request.request_id, exc)
             _abort_for_gateway(context, exc)
         finally:
             events.close()
+            metrics.ANSWERS.labels(outcome).inc()
+            metrics.ANSWER_SECONDS.observe(time.monotonic() - started)
 
     def Search(self, request: rag_pb2.SearchRequest, context: grpc.ServicerContext):  # noqa: N802 (gRPC name)
         """Check the service token, then return the readable passages for a query."""
@@ -97,10 +109,13 @@ class RagService(rag_pb2_grpc.RagServiceServicer):
         try:
             found = self._library.search(search)
         except InvalidRequestError as exc:
+            metrics.SEARCHES.labels("invalid").inc()
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
         except GatewayError as exc:
+            metrics.SEARCHES.labels(metrics.gateway_outcome(exc)).inc()
             log.warning("search %s: %s", request.request_id, exc)
             _abort_for_gateway(context, exc)
+        metrics.SEARCHES.labels("ok").inc()
         return rag_pb2.SearchResponse(
             passages=[
                 rag_pb2.Passage(
@@ -198,8 +213,14 @@ def build_server(
     library: Library | None = None,
     max_workers: int = 10,
 ) -> tuple[grpc.Server, int]:
-    """Create a gRPC server bound to addr. Returns the server and the bound port."""
-    server = grpc.server(futures.ThreadPoolExecutor(max_workers=max_workers))
+    """Create a gRPC server bound to addr. Returns the server and the bound port.
+
+    The OpenTelemetry interceptor starts a server span per call and continues the trace the
+    Core API sent in the call's metadata.
+    """
+    server = grpc.server(
+        futures.ThreadPoolExecutor(max_workers=max_workers), interceptors=[server_interceptor()]
+    )
     servicer = RagService(answerer, service_token, library)
     rag_pb2_grpc.add_RagServiceServicer_to_server(servicer, server)
     port = server.add_insecure_port(addr)

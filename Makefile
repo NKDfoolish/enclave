@@ -32,6 +32,9 @@ AGENT_GATEWAY_TOKEN ?= enclave-dev-agent-gateway-token
 # DEVELOPMENT ONLY. The Core API authenticates to the agent service with this token.
 AGENT_URL ?= http://localhost:8060
 AGENT_SERVICE_TOKEN ?= enclave-dev-agent-service-token
+# Services send traces to the local collector (`make observability`). Without it running, the
+# exporters retry quietly in the background; set it empty to switch tracing off.
+OTEL_EXPORTER_OTLP_ENDPOINT ?= http://localhost:4317
 QDRANT_URL ?= http://localhost:6333
 TEST_QDRANT_URL ?= $(QDRANT_URL)
 
@@ -48,14 +51,17 @@ help: ## Show available commands
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "} {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
 ##@ Infrastructure
-.PHONY: up down ps logs
+.PHONY: up down ps logs observability
 up: ## Start Postgres, Redis, Qdrant and object storage; wait until ready
 	$(COMPOSE) up -d --wait
 	@# --wait does not wait for one-shot containers; block until the bucket exists.
 	@$(COMPOSE) wait objectstore-init >/dev/null
 
-down: ## Stop local infrastructure (data volumes are kept)
-	$(COMPOSE) down
+observability: ## Start the collector, Jaeger :16686, Prometheus :9090 and Grafana :3000
+	$(COMPOSE) --profile observability up -d
+
+down: ## Stop local infrastructure, observability included (data volumes are kept)
+	$(COMPOSE) --profile observability down
 
 ps: ## Show infrastructure status
 	$(COMPOSE) ps

@@ -19,6 +19,8 @@ class Config:
 
     http_host: str
     http_port: int
+    # Where Prometheus scrapes the agent, host:port.
+    metrics_listen: str
     # Postgres for checkpoints (schema agent_checkpoints).
     database_url: str
     # The shared secret the Core API sends; nothing else may call this service.
@@ -61,6 +63,7 @@ def load() -> Config:
     config = Config(
         http_host=host or "127.0.0.1",
         http_port=int(port) if port.isdigit() else 8060,
+        metrics_listen=os.environ.get("AGENT_METRICS_LISTEN", "127.0.0.1:9106"),
         database_url=required("DATABASE_URL"),
         service_token=required("AGENT_SERVICE_TOKEN"),
         mcp_url=os.environ.get("AGENT_MCP_URL", "http://localhost:8070/mcp"),

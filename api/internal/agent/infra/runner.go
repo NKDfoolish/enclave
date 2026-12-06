@@ -14,6 +14,7 @@ import (
 
 	"enclave/api/internal/agent/app"
 	"enclave/api/internal/agent/domain"
+	"enclave/internal/platform/telemetry"
 )
 
 // maxRunBytes bounds a run response (a draft and a comparison of a few documents).
@@ -28,7 +29,10 @@ type Runner struct {
 
 // NewRunner returns a Runner for the agent service at baseURL, e.g. "http://localhost:8060".
 func NewRunner(baseURL, serviceToken string, timeout time.Duration) *Runner {
-	return &Runner{baseURL: baseURL, serviceToken: serviceToken, httpClient: &http.Client{Timeout: timeout}}
+	return &Runner{baseURL: baseURL, serviceToken: serviceToken, httpClient: &http.Client{
+		Timeout:   timeout,
+		Transport: telemetry.TracedTransport(http.DefaultTransport),
+	}}
 }
 
 // Start asks the agent to run a new task.

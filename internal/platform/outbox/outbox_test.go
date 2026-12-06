@@ -15,6 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"enclave/internal/platform/testenv"
 )
@@ -340,5 +343,44 @@ func TestHeartbeatKeepsALongJobLeased(t *testing.T) {
 	}
 	if jobExists(t, pool, kind) {
 		t.Fatal("the long job should be finished")
+	}
+}
+
+func TestJobContinuesTheTraceThatEnqueuedIt(t *testing.T) {
+	pool := testenv.Postgres(t)
+	spans := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+
+	kind := uniqueKind("traced")
+	ctx, request := provider.Tracer("test").Start(context.Background(), "upload")
+	job, err := NewJob(kind, map[string]string{"id": "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return Enqueue(ctx, tx, job) }); err != nil {
+		t.Fatal(err)
+	}
+	request.End()
+
+	worker := newTestWorker(pool)
+	worker.Handle(kind, func(context.Context, json.RawMessage) error { return nil })
+	if processed, err := worker.RunOnce(context.Background()); err != nil || !processed {
+		t.Fatalf("RunOnce = %v, %v; want the job processed", processed, err)
+	}
+
+	var jobSpan sdktrace.ReadOnlySpan
+	for _, span := range spans.Ended() {
+		if span.Name() == "outbox "+kind {
+			jobSpan = span
+		}
+	}
+	if jobSpan == nil {
+		t.Fatal("no span for the job run")
+	}
+	if jobSpan.Parent().SpanID() != request.SpanContext().SpanID() {
+		t.Errorf("job span's parent = %v, want the enqueuing span %v", jobSpan.Parent().SpanID(), request.SpanContext().SpanID())
 	}
 }

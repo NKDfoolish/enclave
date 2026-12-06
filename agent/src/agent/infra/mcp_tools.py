@@ -12,6 +12,7 @@ import httpx2
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp_types import Implementation
+from opentelemetry import propagate
 
 from agent.domain.actions import DraftArgs
 from agent.domain.run import RateLimitedError, RunFailedError, TransientError
@@ -67,7 +68,7 @@ class McpTools:
         http = httpx2.AsyncClient(
             headers={"Authorization": f"Bearer {self._token}"},
             timeout=self._timeout,
-            event_hooks={"response": [record_status]},
+            event_hooks={"request": [_send_trace], "response": [record_status]},
         )
         try:
             async with (
@@ -94,3 +95,11 @@ class McpTools:
                 raise TransientError(f"{tool}: {message}")
             raise RunFailedError(f"{tool}: {message or 'the tool refused the call'}")
         return result.structured_content or {}
+
+
+async def _send_trace(request: httpx2.Request) -> None:
+    """Add the current trace's traceparent, so the MCP server continues the run's trace.
+
+    Done by hand: the OpenTelemetry httpx instrumentation does not patch httpx2.
+    """
+    propagate.inject(request.headers)

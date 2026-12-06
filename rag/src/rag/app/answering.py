@@ -14,6 +14,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Protocol
 
+from opentelemetry import trace
+
 from rag.domain.answer import (
     VISIBILITIES,
     Passage,
@@ -27,6 +29,8 @@ from rag.domain.answer import (
 )
 
 log = logging.getLogger("rag.answering")
+# The OpenTelemetry API is a no-op until an entry point installs a provider.
+tracer = trace.get_tracer("rag.answering")
 
 # Search wider than top_k: some hits are dropped by the score threshold or the access check.
 SEARCH_FACTOR = 3
@@ -102,6 +106,15 @@ class Retriever:
         request_id: str = "",
     ) -> list[Found]:
         """Return up to limit readable passages for query, most relevant first."""
+        with tracer.start_as_current_span("retrieve") as span:
+            found = self._passages(workspace_id, visibilities, query, limit, request_id)
+            span.set_attribute("enclave.passages", len(found))
+            return found
+
+    def _passages(
+        self, workspace_id: str, visibilities: list[str], query: str, limit: int, request_id: str
+    ) -> list[Found]:
+        """Embed query, search, keep relevant hits and recheck access (see passages)."""
         [vector] = self._embedder.embed(
             [query], input_type="query", workspace_id=workspace_id, request_id=request_id
         )
@@ -192,10 +205,16 @@ class Answerer:
         history = question.history[-MAX_HISTORY_TURNS:]
         messages = build_messages(question.text, sources, history)
         answer = []
-        for piece in self._chat.stream_chat(messages, question.workspace_id, question.request_id):
-            answer.append(piece)
-            yield AnswerText(piece)
-        yield AnswerDone(cited_numbers("".join(answer), len(sources)))
+        with tracer.start_as_current_span("generate") as span:
+            for piece in self._chat.stream_chat(
+                messages, question.workspace_id, question.request_id
+            ):
+                answer.append(piece)
+                yield AnswerText(piece)
+            cited = cited_numbers("".join(answer), len(sources))
+            span.set_attribute("enclave.sources", len(sources))
+            span.set_attribute("enclave.cited", len(cited))
+        yield AnswerDone(cited)
 
     def retrieve(self, question: Question) -> list[Source]:
         """Return the top passages the caller may read, numbered, most relevant first."""

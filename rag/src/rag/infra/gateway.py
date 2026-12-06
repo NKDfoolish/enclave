@@ -8,6 +8,7 @@ from collections.abc import Iterator
 
 import httpx
 import openai
+from opentelemetry import propagate
 
 from rag.domain.documents import GatewayError, RateLimitedError
 
@@ -92,10 +93,15 @@ class Gateway:
 
 
 def _headers(workspace_id: str, request_id: str) -> dict[str, str]:
-    """Return the headers that tell the gateway which workspace and request a call is for."""
+    """Return the headers that tell the gateway which workspace, request and trace a call is for.
+
+    The traceparent is added here rather than by HTTP instrumentation: openai 3 sends through
+    httpx2, which the httpx instrumentation does not patch.
+    """
     headers = {WORKSPACE_HEADER: workspace_id}
     if request_id:
         headers[REQUEST_ID_HEADER] = request_id
+    propagate.inject(headers)
     return headers
 
 

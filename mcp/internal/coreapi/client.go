@@ -14,6 +14,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"enclave/internal/platform/telemetry"
 )
 
 // maxResponseBytes bounds a Core API response; a 200,000-character document fits easily.
@@ -42,7 +44,10 @@ type Client struct {
 
 // New returns a Client for the Core API at baseURL, e.g. "http://localhost:8080".
 func New(baseURL string, timeout time.Duration) *Client {
-	return &Client{baseURL: baseURL, httpClient: &http.Client{Timeout: timeout}}
+	return &Client{baseURL: baseURL, httpClient: &http.Client{
+		Timeout:   timeout,
+		Transport: telemetry.TracedTransport(http.DefaultTransport),
+	}}
 }
 
 // Session is the member behind a token, as the Core API resolves it now.

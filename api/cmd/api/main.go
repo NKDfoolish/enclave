@@ -31,13 +31,14 @@ import (
 	"enclave/internal/platform/outbox"
 	"enclave/internal/platform/postgres"
 	"enclave/internal/platform/redis"
+	"enclave/internal/platform/telemetry"
 )
 
 const abandonedUploadSweepInterval = 10 * time.Minute
 
 // main runs the Core API and exits with status 1 if it fails.
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	logger := slog.New(telemetry.NewLogHandler(slog.NewJSONHandler(os.Stdout, nil)))
 	if err := run(logger); err != nil {
 		logger.Error("api exited", "err", err)
 		os.Exit(1)
@@ -50,6 +51,13 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+
+	shutdownTracing, err := telemetry.SetupTracing(context.Background(), "api")
+	if err != nil {
+		return err
+	}
+	defer flushTraces(logger, shutdownTracing)
+	registry := telemetry.NewRegistry()
 
 	pool, err := postgres.Connect(context.Background(), cfg.DatabaseURL)
 	if err != nil {
@@ -127,7 +135,13 @@ func run(logger *slog.Logger) error {
 	worker.Handle(documentapp.JobValidateUpload, documents.ValidateUpload)
 	worker.Handle(documentapp.JobDeleteObject, documents.DeleteObject)
 	worker.Handle(documentapp.JobSyncSearchIndex, documents.SyncSearchIndex)
+	worker.RegisterMetrics(registry)
 	background.Go(func() { worker.Run(ctx) })
+	background.Go(func() {
+		if err := telemetry.ServeMetrics(ctx, logger, cfg.MetricsAddr, registry); err != nil {
+			logger.Error("metrics server", "err", err)
+		}
+	})
 	background.Go(func() {
 		every(ctx, abandonedUploadSweepInterval, func() {
 			removed, err := documents.CleanupAbandonedUploads(ctx)
@@ -140,8 +154,17 @@ func run(logger *slog.Logger) error {
 		})
 	})
 
-	handler := routes(cfg, logger, svc)
+	handler := routes(cfg, logger, svc, registry)
 	return httpserver.Run(ctx, logger, cfg.HTTPAddr, handler, cfg.ShutdownTimeout)
+}
+
+// flushTraces sends the spans still buffered before the process exits.
+func flushTraces(logger *slog.Logger, shutdown func(context.Context) error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := shutdown(ctx); err != nil {
+		logger.Warn("flush traces", "err", err)
+	}
 }
 
 // every calls fn once per interval until ctx is cancelled.

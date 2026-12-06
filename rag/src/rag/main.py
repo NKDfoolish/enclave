@@ -13,6 +13,7 @@ from rag.infra.gateway import Gateway
 from rag.infra.parsing import parse_document
 from rag.infra.postgres import Documents
 from rag.infra.storage import ObjectStore
+from rag.infra.telemetry import serve_metrics, setup_logging, setup_tracing
 from rag.infra.vectors import VectorStore
 from rag.transport.grpc_server import build_server
 
@@ -21,8 +22,10 @@ log = logging.getLogger("rag")
 
 def main() -> None:
     """Run the gRPC server until SIGINT or SIGTERM."""
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    setup_logging()
     config = settings.load()
+    flush_traces = setup_tracing("rag")
+    serve_metrics(config.metrics_listen)
 
     service_token = os.environ.get("RAG_SERVICE_TOKEN")
     if not service_token:
@@ -79,6 +82,7 @@ def main() -> None:
     signal.signal(signal.SIGTERM, shutdown)
     server.wait_for_termination()
     pool.close()
+    flush_traces()
 
 
 if __name__ == "__main__":

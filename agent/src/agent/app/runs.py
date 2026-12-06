@@ -14,7 +14,9 @@ from typing import Any
 
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, StateSnapshot
+from opentelemetry import trace
 
+from agent.app import metrics
 from agent.app.graph import DocumentTools, RunContext, initial_state
 from agent.domain.run import (
     CANCELLED,
@@ -29,6 +31,7 @@ from agent.domain.run import (
 )
 
 logger = logging.getLogger(__name__)
+tracer = trace.get_tracer("agent.runs")
 
 
 class RunConflictError(Exception):
@@ -150,24 +153,37 @@ class Runs:
         self._executing[task_id] = execution
 
     async def _execute(self, task_id: str, graph_input: Any, context: RunContext) -> None:
-        """Run the graph until it ends or pauses; record why it stopped if it did not."""
-        try:
-            # durability="sync" writes each checkpoint before the next step starts, so a crash
-            # never loses a step that already had an effect.
-            await self._graph.ainvoke(
-                graph_input, _config(task_id), context=context, durability="sync"
-            )
-        except asyncio.CancelledError:
-            logger.info("run %s cancelled", task_id)
-            raise
-        except TransientError as exc:
-            logger.warning("run %s interrupted: %s", task_id, exc)
-            self._errors[task_id] = str(exc)
-        except Exception as exc:
-            logger.exception("run %s stopped by an unexpected error", task_id)
-            self._errors[task_id] = f"unexpected error: {type(exc).__name__}"
-        finally:
-            self._executing.pop(task_id, None)
+        """Run the graph until it ends or pauses; record why it stopped if it did not.
+
+        The span is a child of the request that started or resumed the run (the task copies
+        the request's context), so one trace shows the request and the work it caused.
+        """
+        stopped_in = "error"
+        with tracer.start_as_current_span(
+            "agent run", attributes={"enclave.task_id": task_id}
+        ) as span:
+            try:
+                # durability="sync" writes each checkpoint before the next step starts, so a
+                # crash never loses a step that already had an effect.
+                await self._graph.ainvoke(
+                    graph_input, _config(task_id), context=context, durability="sync"
+                )
+                stopped_in = (await self.status_of(task_id))[0]
+            except asyncio.CancelledError:
+                stopped_in = CANCELLED
+                logger.info("run %s cancelled", task_id)
+                raise
+            except TransientError as exc:
+                stopped_in = INTERRUPTED
+                logger.warning("run %s interrupted: %s", task_id, exc)
+                self._errors[task_id] = str(exc)
+            except Exception as exc:
+                logger.exception("run %s stopped by an unexpected error", task_id)
+                self._errors[task_id] = f"unexpected error: {type(exc).__name__}"
+            finally:
+                self._executing.pop(task_id, None)
+                span.set_attribute("enclave.run_status", stopped_in)
+                metrics.RUN_STOPS.labels(stopped_in).inc()
 
 
 def _config(task_id: str) -> dict:

@@ -278,9 +278,22 @@ flowchart TB
             qd[("qdrant:v1.15.4 :6333")]
             fs[("rustfs :9000<br/>+ bucket init job")]
         end
+        subgraph obs ["Docker Compose (make observability)"]
+            col["otel-collector :4317"]
+            jg["jaeger :16686"]
+            pr["prometheus :9090"]
+            gf["grafana :3000"]
+        end
     end
     host --> docker
+    host -->|"spans (OTLP)"| col --> jg
+    pr -->|"scrape /metrics :9101–9106"| host
+    gf --> pr & jg
 ```
+
+`make observability` adds the telemetry stack (profile `observability` in compose): the
+OpenTelemetry collector, Jaeger for traces, Prometheus for metrics and alert rules, and Grafana
+with a provisioned dashboard ([ADR 0011](adr/0011-observability.md)).
 
 ### Self-hosted inference (Part 5)
 
@@ -428,13 +441,26 @@ retries by itself ([ADR 0010](adr/0010-rate-limit-errors.md), flow 63).
   checked from the bytes; downloads as attachments from the storage origin. Strict CSP on the UI.
 - Fail closed: if Redis cannot be reached, authenticated requests and model calls are refused.
 
-### 7.7 Observability (today)
+### 7.7 Observability
 
-JSON logs in the Go services (`log/slog`) and text logs in Python (`logging`). The request ID
-the Core API assigns travels with the call: in the gRPC `AnswerRequest.request_id` to the RAG
-server, then as `X-Request-ID` to the gateway, which stores it in `llm_usage.request_id`. One
-question can therefore be followed across processes. Per-call usage, latency and cost are queryable in `llm_usage`. Metrics and
-traces are planned (Part 8).
+Three signals, joined by the trace ID ([ADR 0011](adr/0011-observability.md), flows 64–65):
+
+- **Traces.** Every service uses OpenTelemetry and continues the W3C `traceparent` it receives:
+  HTTP headers, gRPC metadata, `outbox_jobs.trace_parent`, the `rag:ingest` entry. A question
+  is one trace (Core API → RAG `retrieve`/`generate` → gateway `chat llama3.2:3b` → Ollama); an
+  upload is one trace through its outbox jobs and the ingestion worker; an agent run has a span
+  per step. Spans go over OTLP to the collector, which strips query strings, then to Jaeger.
+  External providers receive no trace headers.
+- **Metrics.** Each process serves Prometheus metrics on a private port (9101 API, 9102
+  gateway, 9103 MCP, 9104 RAG, 9105 worker, 9106 agent): RED metrics per route, model calls,
+  tokens, cost and time to first token, answers by outcome, queue depth (outbox, ingestion
+  stream, dead letters), agent runs and steps. Labels never contain workspaces, users or
+  content. Alert rules in `observability/alerts.yaml`; dashboard in Grafana.
+- **Logs.** JSON in Go (`log/slog`), text in Python, both with `trace_id`. The request ID
+  still travels too and is stored in `llm_usage.request_id`, where per-call usage and cost per
+  workspace remain queryable with SQL.
+
+Nothing in telemetry contains questions, prompts, answers or document text.
 
 ## 8. Failure modes
 
@@ -481,7 +507,7 @@ Known gaps, collected from each part's "left for later". Ordered by risk.
 | Item | Risk | Planned |
 |---|---|---|
 | No login rate limiting or lockout | Password guessing against one account | Redis counters (identity) |
-| No metrics, traces or alerts on queue depth and dead jobs | Failures noticed late | Part 8 (OpenTelemetry, Prometheus) |
+| Alerts are only shown, not delivered; telemetry stack is local only | A firing alert at night is seen in the morning | Alertmanager and a deployed collector (Part 8, AWS) |
 | Dead outbox jobs and dead-lettered messages need a human, and there is no tool for it | Silent backlog | Runbook + admin view |
 | Signing key cannot be rotated (no `kid`) | A leaked key means re-issuing every login | Key rotation |
 | Workspace deletion does not exist yet; when added it must queue file deletions | Orphaned files | With the feature |

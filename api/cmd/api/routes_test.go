@@ -24,6 +24,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 
 	agentapp "enclave/api/internal/agent/app"
 	agentinfra "enclave/api/internal/agent/infra"
@@ -122,7 +123,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		agent:     newAgent(mcpAccess, workspaces, documents, runner, agentinfra.NewRepository(pool)),
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	server := httptest.NewServer(routes(cfg, logger, svc))
+	server := httptest.NewServer(routes(cfg, logger, svc, prometheus.NewRegistry()))
 	t.Cleanup(server.Close)
 
 	worker := outbox.NewWorker(pool, logger)

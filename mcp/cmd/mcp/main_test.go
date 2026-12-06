@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"enclave/internal/platform/httpserver"
 	"enclave/mcp/internal/coreapi"
@@ -98,7 +99,7 @@ func newMCPServer(t *testing.T, core *fakeCore) string {
 	coreServer := httptest.NewServer(core)
 	t.Cleanup(coreServer.Close)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	server := httptest.NewServer(routes(coreapi.New(coreServer.URL, 5*time.Second), logger))
+	server := httptest.NewServer(routes(coreapi.New(coreServer.URL, 5*time.Second), logger, prometheus.NewRegistry()))
 	t.Cleanup(server.Close)
 	return server.URL + "/mcp"
 }

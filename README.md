@@ -63,6 +63,20 @@ Ragas scores); `make rag-reindex` re-queues every document after changing the em
 `make inference-bench` measures a model server (vLLM on a GPU, or Ollama as a stand-in); see
 [inference/README.md](inference/README.md).
 
+### Observability
+
+```bash
+make observability     # OTel collector :4317, Jaeger :16686, Prometheus :9090, Grafana :3000
+```
+
+With it running, every service sends traces (the `make run-*` targets set
+`OTEL_EXPORTER_OTLP_ENDPOINT`). Ask a question, then open Jaeger (http://localhost:16686,
+service `api`) to see the request through the RAG server, the gateway and Ollama; Grafana
+(http://localhost:3000, dashboard "Enclave overview") for request rates, answer outcomes, model
+calls, cost and queues; Prometheus (http://localhost:9090/alerts) for alert rules. Each process
+serves its metrics on a private port: API 9101, gateway 9102, MCP 9103, RAG 9104, worker 9105,
+agent 9106. [ADR 0011](docs/adr/0011-observability.md).
+
 ### MCP clients
 
 `make run-mcp` starts the MCP server on `:8070`. An admin ticks "Allow MCP clients" in the

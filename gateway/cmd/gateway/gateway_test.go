@@ -25,6 +25,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"enclave/gateway/internal/config"
 	"enclave/gateway/internal/llm/app"
@@ -118,7 +119,7 @@ func newTestEnv(t *testing.T, burst int) *testEnv {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	chatProviders, embedders := buildProviders(providers, newProviderHTTPClient(), logger)
+	chatProviders, embedders := buildProviders(providers, newProviderHTTPClients(), logger)
 	service := app.NewService(app.Options{
 		Catalog:           catalog,
 		ChatProviders:     chatProviders,
@@ -131,7 +132,7 @@ func newTestEnv(t *testing.T, burst int) *testEnv {
 		RequestTimeout:    10 * time.Second,
 	})
 	cfg := config.Config{ServiceTokens: map[string]string{serviceToken: "test"}}
-	server := httptest.NewServer(routes(cfg, logger, service))
+	server := httptest.NewServer(routes(cfg, logger, service, prometheus.NewRegistry()))
 	t.Cleanup(server.Close)
 	return &testEnv{server: server, pool: pool, local: local, cloud: cloud}
 }

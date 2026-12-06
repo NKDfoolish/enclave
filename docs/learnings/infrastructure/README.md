@@ -19,6 +19,7 @@ One page per tool Enclave runs on. Each page has the same parts:
 | [grpc.md](grpc.md) | gRPC + Protocol Buffers, buf | Core API ↔ RAG service |
 | [docker.md](docker.md) | Docker, Docker Compose | running the data stores locally; vLLM on a GPU host |
 | [sqlc-and-goose.md](sqlc-and-goose.md) | sqlc, goose | typed SQL in Go; schema migrations |
+| [observability.md](observability.md) | OpenTelemetry, Jaeger, Prometheus, Grafana | traces across services, metrics, alerts, dashboards |
 
 Two tools have their deep dive in the part that introduced them:
 

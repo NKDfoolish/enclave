@@ -15,6 +15,7 @@ import socket
 from dataclasses import dataclass
 
 import redis
+from prometheus_client.core import GaugeMetricFamily
 
 STREAM = "rag:ingest"  # the dead-letter stream is STREAM + ":dead"
 GROUP = "indexers"
@@ -32,6 +33,8 @@ class Message:
     id: str
     document_id: str
     deliveries: int
+    # The W3C traceparent of the change that queued the document, "" when it was not traced.
+    traceparent: str = ""
 
 
 class IngestQueue:
@@ -90,7 +93,12 @@ class IngestQueue:
             return []
         _, entries = response[0]
         return [
-            Message(_text(message_id), _text(fields[b"document_id"]), 1)
+            Message(
+                _text(message_id),
+                _text(fields[b"document_id"]),
+                1,
+                _text(fields.get(b"traceparent", b"")),
+            )
             for message_id, fields in entries
         ]
 
@@ -125,9 +133,52 @@ class IngestQueue:
             self._stream, GROUP, min=message_id, max=message_id, count=1
         )
         deliveries = pending[0]["times_delivered"] if pending else 1
-        return Message(_text(message_id), _text(fields[b"document_id"]), deliveries)
+        return Message(
+            _text(message_id),
+            _text(fields[b"document_id"]),
+            deliveries,
+            _text(fields.get(b"traceparent", b"")),
+        )
 
 
 def _text(value: bytes | str) -> str:
     """Decode Redis bytes to str."""
     return value.decode() if isinstance(value, bytes) else value
+
+
+class BacklogCollector:
+    """Reports the ingestion queue's state to Prometheus on each scrape.
+
+    Reading Redis on scrape keeps the numbers right however many workers run: they all
+    report the same stream.
+    """
+
+    def __init__(self, client: redis.Redis, stream: str = STREAM):
+        self._redis = client
+        self._stream = stream
+
+    def collect(self):
+        """Yield the waiting, pending and dead-letter counts of the stream."""
+        try:
+            groups = self._redis.xinfo_groups(self._stream)
+            dead = self._redis.xlen(f"{self._stream}:dead")
+        except redis.RedisError:
+            return  # missing series are what an "absent" alert looks for
+        group = next((g for g in groups if _text(g["name"]) == GROUP), None)
+        if group is None:
+            return
+        yield GaugeMetricFamily(
+            "rag_ingest_waiting",
+            "Documents queued that no worker has taken yet (the consumer group's lag).",
+            value=group.get("lag") or 0,
+        )
+        yield GaugeMetricFamily(
+            "rag_ingest_pending",
+            "Documents a worker has taken but not finished (or that wait to be delivered again).",
+            value=group["pending"],
+        )
+        yield GaugeMetricFamily(
+            "rag_ingest_dead_letters",
+            "Documents moved to the dead-letter stream after too many failed deliveries.",
+            value=dead,
+        )
