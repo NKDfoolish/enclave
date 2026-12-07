@@ -104,6 +104,7 @@ object) is described in [docs/database.md](../database.md).
 | 73 | [Backup and restore drill](operations.md#73-backup-and-restore-drill) | `make backup`, `make restore-drill` | `scripts/backup.sh`, `scripts/restore-drill.sh` |
 | 74 | [Agent checkpoint cleanup](operations.md#74-agent-checkpoint-cleanup) | `make agent-cleanup` | `agent/src/agent/cleanup.py` |
 | 75 | [Dead jobs requeued](operations.md#75-dead-jobs-requeued) | `make dead-jobs` | `scripts/deadjobs` |
+| 76 | [HTTPS through Caddy](platform.md#76-https-through-caddy) | any request to `https://localhost:8443` or `:9443` | `https/Caddyfile`, `internal/platform/httpserver/proxy.go` |
 
 ## Components
 

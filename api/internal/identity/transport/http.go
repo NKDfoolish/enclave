@@ -218,9 +218,9 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 	}
 }
 
-// clientIP is the address the request came from. It is the TCP peer, not X-Forwarded-For, which
-// any client can set: behind a reverse proxy every request would share the proxy's address, so
-// a deployment there must read the header the proxy itself sets, and only from that proxy.
+// clientIP is the address the request came from: the TCP peer, or the client a trusted proxy
+// forwarded (httpserver.TrustedProxies has already replaced RemoteAddr). X-Forwarded-For is
+// never read here, because any client can set it.
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

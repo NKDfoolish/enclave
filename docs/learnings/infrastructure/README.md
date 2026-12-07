@@ -19,6 +19,7 @@ One page per tool Enclave runs on. Each page has the same parts:
 | [grpc.md](grpc.md) | gRPC + Protocol Buffers, buf | Core API ↔ RAG service |
 | [docker.md](docker.md) | Docker, Docker Compose | running the data stores locally; vLLM on a GPU host |
 | [sqlc-and-goose.md](sqlc-and-goose.md) | sqlc, goose | typed SQL in Go; schema migrations |
+| [tls-and-caddy.md](tls-and-caddy.md) | Caddy 2.10 | local HTTPS for the UI and object storage, certificate authorities, trusted proxies and `X-Forwarded-For` |
 | [audit-trail.md](audit-trail.md) | Postgres + the transactional outbox | who changed what in a workspace: append-only, idempotent, keyset-paginated |
 | [observability.md](observability.md) | OpenTelemetry, Jaeger, Prometheus, Grafana | traces across services, metrics, alerts, dashboards |
 

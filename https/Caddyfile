@@ -1,0 +1,24 @@
+# Local HTTPS in front of the Core API and object storage (`make https`; ADR 0018).
+#
+# `local_certs` makes Caddy its own certificate authority: it creates a root certificate once
+# (kept in the caddy-data volume), signs a certificate for "localhost" with it and renews it by
+# itself. Browsers trust it only after the root is added to the system trust store, which needs
+# your password: `make https-trust` prints the command.
+{
+	local_certs
+	# Certificates only; Caddy must not try to install its root into the container's trust store.
+	skip_install_trust
+}
+
+# The web UI and the API. Caddy appends the browser's address to X-Forwarded-For; the API
+# believes it only from the proxies in API_TRUSTED_PROXIES.
+https://localhost:8443 {
+	reverse_proxy host.docker.internal:8080
+}
+
+# Object storage, for presigned uploads and downloads from the browser. The Host header is
+# passed through unchanged (Caddy's default), which matters: a presigned URL signs the host the
+# browser sends, so the storage must see "localhost:9443" as well.
+https://localhost:9443 {
+	reverse_proxy objectstore:9000
+}

@@ -160,7 +160,7 @@ service needs it.
 
 | Package | Purpose | Used by |
 |---|---|---|
-| `httpserver` | Middleware chain, `ReadJSON`, `WriteJSON`, `WriteError`, graceful `Run` | Core API, gateway, MCP server |
+| `httpserver` | Middleware chain, `TrustedProxies` (client address behind a known proxy, [ADR 0018](adr/0018-local-https.md)), `ReadJSON`, `WriteJSON`, `WriteError`, graceful `Run` | Core API, gateway, MCP server |
 | `postgres` | Opens the pgx pool; recognises Postgres errors (unique violation, ...) for infra to translate | Core API, gateway |
 | `redis` | Opens the go-redis client for short-lived shared state | Core API, gateway |
 | `outbox` | `Enqueue(tx, job)` and the leasing `Worker` ([flow 27](flows/outbox.md)); stores the enqueuing trace with the job and runs it in a child span; `RegisterMetrics` counts runs and reports the queue (pending, dead, oldest) on each scrape | Core API |

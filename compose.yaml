@@ -76,7 +76,8 @@ services:
       AWS_DEFAULT_REGION: us-east-1
       BUCKET: ${OBJECTSTORE_BUCKET:-enclave-documents}
       # Local development reaches the UI as either localhost or 127.0.0.1.
-      APP_ORIGINS: '"http://localhost:8080","http://127.0.0.1:8080"'
+      # https://localhost:8443 is the same UI through Caddy (profile "https").
+      APP_ORIGINS: '"http://localhost:8080","http://127.0.0.1:8080","https://localhost:8443"'
     entrypoint: ["sh", "-c"]
     command:
       - |
@@ -87,6 +88,22 @@ services:
         aws --endpoint-url "$$endpoint" s3api put-bucket-cors --bucket "$$BUCKET" --cors-configuration \
           '{"CORSRules":[{"AllowedOrigins":['"$$APP_ORIGINS"'],"AllowedMethods":["PUT","GET"],"AllowedHeaders":["*"],"MaxAgeSeconds":600}]}'
         echo "bucket $$BUCKET ready"
+
+  # --- Local HTTPS (profile "https": `make https`) ---
+  # Caddy terminates TLS with a certificate from its own local authority and forwards to the
+  # Core API on the host and to object storage. ADR 0018.
+  caddy:
+    image: caddy:2.10.2-alpine
+    profiles: [https]
+    volumes:
+      - ./https/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    ports:
+      - "127.0.0.1:8443:8443"
+      - "127.0.0.1:9443:9443"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on: [objectstore]
 
   # --- Observability (profile "observability": `make observability`) ---
   # Services on the host send spans to the collector (OTLP on :4317) and expose metrics that
@@ -142,6 +159,7 @@ services:
     depends_on: [prometheus, jaeger]
 
 volumes:
+  caddy-data:
   prometheus-data:
   grafana-data:
   postgres-data:

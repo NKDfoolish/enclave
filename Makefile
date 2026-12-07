@@ -51,7 +51,7 @@ help: ## Show available commands
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "} {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
 ##@ Infrastructure
-.PHONY: up down ps logs observability
+.PHONY: up down ps logs observability https https-trust
 up: ## Start Postgres, Redis, Qdrant and object storage; wait until ready
 	$(COMPOSE) up -d --wait
 	@# --wait does not wait for one-shot containers; block until the bucket exists.
@@ -60,8 +60,18 @@ up: ## Start Postgres, Redis, Qdrant and object storage; wait until ready
 observability: ## Start the collector, Jaeger :16686, Prometheus :9090 and Grafana :3000
 	$(COMPOSE) --profile observability up -d
 
-down: ## Stop local infrastructure, observability included (data volumes are kept)
-	$(COMPOSE) --profile observability down
+https: ## Serve the UI at https://localhost:8443 and storage at :9443 through Caddy (ADR 0018)
+	$(COMPOSE) --profile https up -d
+	@# The bucket's CORS rules must list the https origin; re-run the idempotent setup.
+	@$(COMPOSE) up objectstore-init >/dev/null 2>&1
+
+https-trust: ## Copy Caddy's local root certificate to https/root.crt and print how to trust it
+	@$(COMPOSE) cp caddy:/data/caddy/pki/authorities/local/root.crt https/root.crt
+	@echo "Root certificate: https/root.crt. To trust it on macOS (asks for your password):"
+	@echo "  sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain https/root.crt"
+
+down: ## Stop local infrastructure, observability and https included (data volumes are kept)
+	$(COMPOSE) --profile observability --profile https down
 
 ps: ## Show infrastructure status
 	$(COMPOSE) ps

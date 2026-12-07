@@ -35,3 +35,6 @@ inference/results/
 
 # Backups (make backup, make restore-drill): real data, never committed
 /backups/
+
+# Caddy local root certificate, copied by make https-trust
+/https/root.crt

@@ -278,6 +278,9 @@ flowchart TB
             qd[("qdrant:v1.15.4 :6333")]
             fs[("rustfs :9000<br/>+ bucket init job")]
         end
+        subgraph tls ["Docker Compose (make https)"]
+            cdy["caddy :8443 → API, :9443 → storage"]
+        end
         subgraph obs ["Docker Compose (make observability)"]
             col["otel-collector :4317"]
             jg["jaeger :16686"]
@@ -286,10 +289,16 @@ flowchart TB
         end
     end
     host --> docker
+    cdy --> api & fs
     host -->|"spans (OTLP)"| col --> jg
     pr -->|"scrape /metrics :9101–9106"| host
     gf --> pr & jg
 ```
+
+`make https` adds Caddy (profile `https`): `https://localhost:8443` for the UI and API,
+`https://localhost:9443` for object storage, with certificates from Caddy's own local
+authority. It lets the HTTPS-only behaviour (`Secure` cookies, an https storage origin, a proxy
+in front of the API) be tested before AWS ([ADR 0018](adr/0018-local-https.md), flow 76).
 
 `make observability` adds the telemetry stack (profile `observability` in compose): the
 OpenTelemetry collector, Jaeger for traces, Prometheus for metrics and alert rules, and Grafana
@@ -463,7 +472,9 @@ retries by itself ([ADR 0010](adr/0010-rate-limit-errors.md), flow 63).
 - Fail closed: if Redis cannot be reached, logins, authenticated requests and model calls are
   refused.
 - Password guessing: 5 failed logins per address and client, 50 per client, per 15 minutes
-  (§7.2, [ADR 0016](adr/0016-login-throttling.md)).
+  (§7.2, [ADR 0016](adr/0016-login-throttling.md)). The client address is the TCP peer, or the
+  `X-Forwarded-For` client only when the peer is in `API_TRUSTED_PROXIES`
+  ([ADR 0018](adr/0018-local-https.md)).
 - Guardrails ([ADR 0012](adr/0012-guardrails.md), flows 66–68): a local safety model
   (Granite Guardian via the gateway alias `guard-local`, read through logprobs) refuses
   jailbreak and harmful questions and agent goals before anything is searched, and marks answers

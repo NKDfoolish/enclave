@@ -6,11 +6,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"time"
 
 	"enclave/internal/platform/env"
+	"enclave/internal/platform/httpserver"
 	"enclave/internal/platform/objectstore"
 )
 
@@ -49,6 +51,9 @@ type Config struct {
 	ObjectStore objectstore.Config
 	// MaxDocumentBytes is the largest file a user may upload.
 	MaxDocumentBytes int64
+	// TrustedProxies are the reverse proxies (e.g. local Caddy) whose X-Forwarded-For header
+	// names the client; the failed-login limits count per client address. Empty: none.
+	TrustedProxies []netip.Prefix
 }
 
 // Load reads the environment, applies defaults and returns every problem found at once,
@@ -81,6 +86,11 @@ func Load() (Config, error) {
 		},
 		MaxDocumentBytes: r.Int64("API_MAX_DOCUMENT_BYTES", 25<<20),
 	}
+	trusted, err := httpserver.ParseTrustedProxies(r.String("API_TRUSTED_PROXIES", ""))
+	if err != nil {
+		r.Fail(fmt.Errorf("API_TRUSTED_PROXIES: %w", err))
+	}
+	cfg.TrustedProxies = trusted
 
 	if cfg.ShutdownTimeout <= 0 {
 		r.Fail(errors.New("API_SHUTDOWN_TIMEOUT must be positive"))

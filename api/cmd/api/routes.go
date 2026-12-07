@@ -73,6 +73,8 @@ func routes(cfg config.Config, logger *slog.Logger, svc services, registry prome
 	// logged 500s. Tracing sits inside RequestID (which copies the request) and metrics next to
 	// the mux, so both see the route pattern the mux matched.
 	return httpserver.Chain(mux,
+		// First, so logs, traces and the failed-login limits see the client behind a proxy.
+		httpserver.TrustedProxies(cfg.TrustedProxies),
 		httpserver.RequestID,
 		telemetry.HTTPTracing,
 		httpserver.AccessLog(logger),

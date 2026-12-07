@@ -30,7 +30,7 @@ for a limit on failed attempts that does not let an attacker lock real users out
 5. **Client address = the TCP peer** (`RemoteAddr`). `X-Forwarded-For` is ignored because any
    client can set it. Behind a reverse proxy every request would share the proxy's address, so a
    deployment there must take the address from the header *that proxy* sets, and only when the
-   request comes from it (see F3, local HTTPS, and the AWS plan).
+   request comes from it: `API_TRUSTED_PROXIES` ([ADR 0018](0018-local-https.md)).
 6. **Fail closed**: if Redis cannot be read, the login fails with 500, like token checks (§7.6).
 
 Alternatives considered:

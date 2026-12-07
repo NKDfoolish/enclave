@@ -66,6 +66,17 @@ Ragas scores); `make rag-reindex` re-queues every document after changing the em
 `make inference-bench` measures a model server (vLLM on a GPU, or Ollama as a stand-in); see
 [inference/README.md](inference/README.md).
 
+### HTTPS (optional)
+
+```bash
+make https             # Caddy: https://localhost:8443 (UI and API), :9443 (object storage)
+make https-trust       # copy Caddy's local root certificate and print the trust command
+```
+
+Then run the API in HTTPS mode: `make run-api API_SECURE_COOKIES=true
+OBJECTSTORE_PUBLIC_ENDPOINT=https://localhost:9443 API_TRUSTED_PROXIES=127.0.0.1`.
+[ADR 0018](docs/adr/0018-local-https.md).
+
 ### Observability
 
 ```bash
