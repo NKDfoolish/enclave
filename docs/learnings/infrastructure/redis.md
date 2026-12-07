@@ -93,12 +93,33 @@ interchangeable.
 |---|---|---|
 | `auth:revoked-family:{fid}` | deny-list with TTL = refresh lifetime | checked on **every** authenticated request; must be fast and shared by all API replicas |
 | `auth:used-refresh:{jti}` | `SET NX GET` once-only marker | atomic "first use wins" for refresh-token rotation and reuse detection |
+| `auth:login-failures:*` | fixed-window counter: `INCR` + `EXPIRE NX` in a `MULTI` | a shared count of failed logins; the window starts at the first failure and `PTTL` gives `Retry-After` |
 | `gateway:ratelimit:{ws}` | token bucket in a Lua script | atomic read-modify-write shared by every gateway replica |
 | `rag:ingest` (+ `:dead`) | stream + consumer group | durable, acknowledged queue between the Core API and the RAG worker |
 
 Details per key: [database.md › Redis](../../database.md#redis). Policy on failure: the API **fails
 closed** (500) if it cannot check revocations; losing Redis data logs nobody in and loses no job,
 because the outbox in Postgres re-sends.
+
+### Two ways to count: fixed window and token bucket
+
+Enclave limits two things with Redis and uses a different algorithm for each, on purpose.
+
+- **Failed logins: fixed window** (`identity/infra/throttle.go`). The first failure runs
+  `INCR key` (the key appears with value 1) and `EXPIRE key 900 NX` (`NX`: only if it has no
+  expiry yet, Redis 7+). Later failures only `INCR`. The question asked is "more than 5 failures
+  since the first one, within 15 minutes?" and `PTTL` answers "how long until the slate is
+  clean", which becomes `Retry-After`. Both commands go in one `MULTI`/`EXEC`, so a crash cannot
+  leave a counter without its expiry (it would then never reset). The known weakness of fixed
+  windows, a burst at the edge of two windows, does not matter here: five more guesses are
+  still five guesses.
+- **Model calls: token bucket** (`gateway:ratelimit:{ws}`, a Lua script). Calls are not
+  failures to punish but traffic to smooth: a workspace may burst 20 calls, then 1 per second.
+  The bucket needs read-compute-write with the current time, which only a script makes atomic.
+
+Rule of thumb: count **events to cap** with `INCR` + `EXPIRE`; meter **a rate to smooth** with a
+bucket (or a sliding window built on a sorted set, `ZADD` + `ZREMRANGEBYSCORE`, which is exact
+but stores one member per event).
 
 ## 4. Other features
 

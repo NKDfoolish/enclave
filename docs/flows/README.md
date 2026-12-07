@@ -34,7 +34,7 @@ object) is described in [docs/database.md](../database.md).
 | 3 | [Web UI and unknown routes](platform.md#3-web-ui-and-unknown-routes) | `GET /`, any unmatched path | `web/web.go`, `api/cmd/api/routes.go` |
 | 4 | [Health check and RAG ping](platform.md#4-health-check-and-rag-ping) | `GET /healthz`, `GET /v1/debug/rag-ping` | `api/internal/diagnostics` |
 | 5 | [Register](identity.md#5-register) | `POST /v1/auth/register` | `identity/app/service.go` `Register` |
-| 6 | [Login](identity.md#6-login) | `POST /v1/auth/login` | `identity/app/service.go` `Login` |
+| 6 | [Login](identity.md#6-login) | `POST /v1/auth/login` | `identity/app/service.go` `Login`, `identity/infra/throttle.go` |
 | 7 | [Session on page load](identity.md#7-session-on-page-load) | UI start, `GET /v1/me` | `web/static/app.js` `start` |
 | 8 | [Authenticated request](identity.md#8-authenticated-request) | every `/v1` route behind auth | `identity/transport/http.go` `RequireAuth` |
 | 9 | [Refresh tokens](identity.md#9-refresh-tokens) | `POST /v1/auth/refresh` | `identity/app/service.go` `Refresh` |

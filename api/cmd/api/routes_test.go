@@ -120,6 +120,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		identity: identityapp.NewService(
 			identityinfra.NewRepository(pool),
 			identityinfra.NewRevocationStore(redisClient),
+			identityinfra.NewLoginThrottle(redisClient),
 			identityapp.TokenConfig{SigningKey: cfg.JWTSigningKey, AccessTTL: cfg.AccessTokenTTL, RefreshTTL: cfg.RefreshTokenTTL},
 		),
 		workspace: workspaces,

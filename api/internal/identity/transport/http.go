@@ -5,7 +5,10 @@ package transport
 import (
 	"errors"
 	"log/slog"
+	"math"
+	"net"
 	"net/http"
+	"strconv"
 	"time"
 
 	"enclave/api/internal/authn"
@@ -103,7 +106,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, tokens, err := h.service.Login(r.Context(), body.Email, body.Password)
+	user, tokens, err := h.service.Login(r.Context(), body.Email, body.Password, clientIP(r))
 	if err != nil {
 		h.writeError(w, r, err)
 		return
@@ -185,7 +188,11 @@ func cookieValue(r *http.Request, name string) string {
 // writeError maps identity errors to HTTP responses. Unexpected errors are logged here,
 // once, and the client only sees a generic message.
 func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	var tooMany *domain.TooManyAttemptsError
 	switch {
+	case errors.As(err, &tooMany):
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(max(tooMany.RetryAfter, time.Second).Seconds()))))
+		httpserver.WriteError(w, r, http.StatusTooManyRequests, "too_many_attempts", tooMany.Error())
 	case errors.Is(err, domain.ErrInvalidInput):
 		httpserver.WriteError(w, r, http.StatusBadRequest, "invalid_input", err.Error())
 	case errors.Is(err, domain.ErrEmailTaken):
@@ -209,4 +216,15 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		)
 		httpserver.WriteError(w, r, http.StatusInternalServerError, "internal_error", "internal server error")
 	}
+}
+
+// clientIP is the address the request came from. It is the TCP peer, not X-Forwarded-For, which
+// any client can set: behind a reverse proxy every request would share the proxy's address, so
+// a deployment there must read the header the proxy itself sets, and only from that proxy.
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }

@@ -44,31 +44,43 @@ sequenceDiagram
 
 ### 6. Login
 
-`identity/app/service.go` (`Login`), `identity/app/tokens.go`.
+`identity/app/service.go` (`Login`), `identity/app/tokens.go`, `identity/infra/throttle.go`
+(failed-login limits, [ADR 0016](../adr/0016-login-throttling.md)).
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant B as Browser
     participant API as Core API
+    participant R as Redis
     participant PG as Postgres
 
     B->>API: POST /v1/auth/login {email, password}
+    API->>API: client = TCP peer address (X-Forwarded-For is not trusted)
+    API->>R: GET + PTTL auth:login-failures:account:{sha256(email, client)} and :client:{client}
+    alt account count >= 5 or client count >= 50
+        API-->>B: 429 too_many_attempts, Retry-After = seconds left, "try again in N minutes"
+        Note over API: The password is not checked, even a correct one
+    end
     API->>PG: SELECT user by email
     alt unknown email
         API->>API: verify against a dummy hash — same timing as a real account
+        API->>R: INCR both counters, EXPIRE NX 15 min
         API-->>B: 401 invalid_credentials
     else known email
         API->>API: argon2id verify (constant-time compare)
         alt wrong password
+            API->>R: INCR both counters, EXPIRE NX 15 min
             API-->>B: 401 invalid_credentials (same response as unknown email)
         else correct
+            API->>R: DEL the account counter (the client counter stays)
             API->>API: new login family fid
             API->>API: sign access JWT (15 min) and refresh JWT (7 days) with Ed25519
             API-->>B: 200 user + Set-Cookie enclave_access (Path=/) + enclave_refresh (Path=/v1/auth)
         end
     end
     Note over B,API: Both cookies are HttpOnly and SameSite=Lax. No database row is written: login state lives in the signed tokens.
+    Note over API,R: Redis down: the login fails with 500 (fail closed)
 ```
 
 ### 7. Session on page load

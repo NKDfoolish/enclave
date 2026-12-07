@@ -403,6 +403,12 @@ refresh token that rotates on every use. A refresh token used twice means a copy
 the whole login *family* is revoked in Redis. Logout revokes the family too. No session table.
 [ADR 0002](adr/0002-jwt-authentication.md), [identity flows](flows/identity.md).
 
+Failed logins are counted in Redis per (address, client) and per client: after 5 (or 50) in
+15 minutes the API answers `429 too_many_attempts` with `Retry-After`, before checking the
+password. Keyed by client too, so nobody can lock another user out from elsewhere
+([ADR 0016](adr/0016-login-throttling.md)). The client is the TCP peer; behind a proxy, only that
+proxy's forwarded header may be trusted.
+
 ### 7.3 Consistency between stores
 
 | Pair | How they stay consistent |
@@ -454,7 +460,10 @@ retries by itself ([ADR 0010](adr/0010-rate-limit-errors.md), flow 63).
   tokens, prompts, answers or document text. The gateway logs usage numbers, not content.
 - Files: storage keys built from IDs only; uploads presigned for an exact size and type; content
   checked from the bytes; downloads as attachments from the storage origin. Strict CSP on the UI.
-- Fail closed: if Redis cannot be reached, authenticated requests and model calls are refused.
+- Fail closed: if Redis cannot be reached, logins, authenticated requests and model calls are
+  refused.
+- Password guessing: 5 failed logins per address and client, 50 per client, per 15 minutes
+  (§7.2, [ADR 0016](adr/0016-login-throttling.md)).
 - Guardrails ([ADR 0012](adr/0012-guardrails.md), flows 66–68): a local safety model
   (Granite Guardian via the gateway alias `guard-local`, read through logprobs) refuses
   jailbreak and harmful questions and agent goals before anything is searched, and marks answers
@@ -509,6 +518,7 @@ What a user notices when one part is down, and what recovers by itself.
 | **RAG server, for MCP tools** | `search_documents` / `get_document` return a tool error ("unavailable, try again later"), not a protocol error, so the client's model can say so. | Next call. |
 | **Data loss (disk, a bad migration)** | Whatever was written since the last backup is gone. | `make backup` / `make restore-drill` ([runbook](runbooks/backup-restore.md)); Qdrant rebuilt by `make rag-reindex`. |
 | *Not down:* **a job out of retries** | One document stays `failed` or a file is not deleted; alert `OutboxJobsDead` / `IngestDeadLetters`. | Fix the cause, `make dead-jobs` ([runbook](runbooks/dead-jobs.md)). |
+| *Not down:* **too many failed logins** | That address from that client (or, after 50, everyone from that client) gets `429 too_many_attempts` "try again in N minutes", even with the right password. | Wait for the 15-minute window; or `DEL` the counter key in Redis. |
 | *Not down:* **a workspace over the gateway's rate limit** | Chat answers `429 rate_limited` with `Retry-After` and "try again in N seconds" (shown in place of the answer); MCP tools return that message as a tool error; nothing is logged as an error. | Wait N seconds. The agent waits by itself (up to ~15 s per step), then interrupts the run. Flow 63, [ADR 0010](adr/0010-rate-limit-errors.md). |
 
 ## 9. Quality: what was measured

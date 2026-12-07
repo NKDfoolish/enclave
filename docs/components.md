@@ -127,7 +127,7 @@ flowchart TB
 
 | Context | Owns | Depends on | Key rules it enforces |
 |---|---|---|---|
-| `identity` | users, login tokens | — | argon2id, constant-time login, refresh rotation and reuse detection ([ADR 0002](adr/0002-jwt-authentication.md)) |
+| `identity` | users, login tokens | — | argon2id, constant-time login, refresh rotation and reuse detection ([ADR 0002](adr/0002-jwt-authentication.md)), failed-login limits in Redis ([ADR 0016](adr/0016-login-throttling.md)) |
 | `workspace` | workspaces, memberships, invitations, AI settings | — | roles, last admin, invitation lifecycle; **the** answer to "what is this caller's role here?" |
 | `document` | documents, stored files, index sync | `workspace` (role) | who may see or change a document; status machine; outbox jobs ([ADR 0003](adr/0003-document-storage.md)) |
 | `chat` | conversations, messages | `workspace` (role), `document` (readable now?), RAG (answers) | owner-only conversations, hiding answers whose sources became unreadable ([ADR 0005](adr/0005-rag-and-qa.md)) |

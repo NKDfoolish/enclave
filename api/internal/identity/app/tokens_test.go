@@ -62,7 +62,7 @@ func testService(t *testing.T) (*Service, *fakeRevocations, *time.Time) {
 		t.Fatal(err)
 	}
 	revocations := newFakeRevocations()
-	s := NewService(nil, revocations, TokenConfig{SigningKey: key, AccessTTL: 15 * time.Minute, RefreshTTL: 7 * 24 * time.Hour})
+	s := NewService(nil, revocations, nil, TokenConfig{SigningKey: key, AccessTTL: 15 * time.Minute, RefreshTTL: 7 * 24 * time.Hour})
 
 	clock := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return clock }

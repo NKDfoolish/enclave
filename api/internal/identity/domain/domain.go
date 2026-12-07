@@ -4,6 +4,8 @@ package domain
 
 import (
 	"errors"
+	"fmt"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,3 +33,26 @@ var (
 	// do that, so the whole login is revoked as a precaution.
 	ErrRefreshReused = errors.New("refresh token reuse detected")
 )
+
+// Failed-login limits. Failures are counted in a window that starts at the first failure.
+// The per-account limit is keyed by account *and* client address: keyed by account alone,
+// anyone could lock any user out by typing their e-mail address with wrong passwords.
+const (
+	MaxFailuresPerAccount = 5
+	MaxFailuresPerClient  = 50
+	FailureWindow         = 15 * time.Minute
+)
+
+// TooManyAttemptsError: too many failed logins; the next attempt is accepted after RetryAfter.
+type TooManyAttemptsError struct {
+	RetryAfter time.Duration
+}
+
+// Error says how long to wait, in whole minutes.
+func (e *TooManyAttemptsError) Error() string {
+	minutes := int(math.Ceil(e.RetryAfter.Minutes()))
+	if minutes <= 1 {
+		return "too many failed logins; try again in a minute"
+	}
+	return fmt.Sprintf("too many failed logins; try again in %d minutes", minutes)
+}

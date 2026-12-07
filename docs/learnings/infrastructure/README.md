@@ -13,7 +13,7 @@ One page per tool Enclave runs on. Each page has the same parts:
 | Page | Tool | Used for |
 |---|---|---|
 | [postgres.md](postgres.md) | PostgreSQL 17 | source of truth: every table, permissions, the outbox, agent checkpoints |
-| [redis.md](redis.md) | Redis 7.4 | revoked logins, refresh-token reuse, rate limits, the ingestion stream |
+| [redis.md](redis.md) | Redis 7.4 | revoked logins, refresh-token reuse, failed-login limits, rate limits, the ingestion stream |
 | [qdrant.md](qdrant.md) | Qdrant 1.15 | vector search over document chunks |
 | [object-storage.md](object-storage.md) | S3 API (RustFS locally, Amazon S3 in AWS) | original files, presigned uploads and downloads |
 | [grpc.md](grpc.md) | gRPC + Protocol Buffers, buf | Core API ↔ RAG service |
