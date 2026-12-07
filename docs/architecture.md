@@ -331,8 +331,9 @@ flowchart LR
 ```
 
 Ports and environment variables: [README](../README.md) and [.env.example](../.env.example).
-CI (GitHub Actions) runs lint, `sqlc diff`, the Go and Python tests against real Postgres, Redis,
-Qdrant and RustFS containers.
+CI (GitHub Actions) runs lint, doc-comment checks, `sqlc diff`, the Go and Python (RAG, agent,
+inference) tests against real Postgres, Redis, Qdrant and RustFS containers, and a smoke start;
+`make ci-lint` and `make ci-local JOB=...` check it locally ([runbook](runbooks/ci-locally.md)).
 
 ### AWS (planned, Part 8)
 

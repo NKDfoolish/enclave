@@ -36,7 +36,7 @@ Style: **polyglot microservices** talking internally over **gRPC/Protobuf**.
 curl ──HTTP──▶ Core API (Go, :8080) ──gRPC Ping──▶ RAG (Python, :50051)
 
 Docker Compose:  Postgres :5432   Redis :6380   Qdrant :6333/6334   (running, not used yet)
-CI:              GitHub Actions → proto / go / python / smoke
+CI:              GitHub Actions → proto / doc-comments / go / rag / python (agent, inference) / smoke
 ```
 
 ### 1.3 Inside the Core API
@@ -203,6 +203,7 @@ Smoke script: `set -euo pipefail`; `trap cleanup EXIT` + `wait`; bounded polling
 - An action is a repo with an `action.yml`; `@v7` is a tag. Read release notes before a major bump (`setup-uv` dropped major tags in v8, so it is pinned as `v10.2.0`).
 - `permissions: contents: read` (least privilege); `concurrency` (cancel superseded runs); `uv sync --locked`; `go test -race`.
 - Read the annotations after each run: the Node 20 warnings led to the version bumps.
+- Check before pushing: `make ci-lint` (actionlint) and `make ci-local JOB=go` (act runs the job in Docker). act loads the local secrets file into jobs by default, so the wrapper passes empty env files ([runbook](../runbooks/ci-locally.md)).
 
 ### 2.9 Git and operational security
 

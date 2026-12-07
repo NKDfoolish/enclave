@@ -101,7 +101,7 @@ test-db: ## Create the enclave_test database if missing and migrate it
 	$(GOOSE) -dir $(MIGRATIONS_DIR) postgres "$(TEST_DATABASE_URL)" up
 
 ##@ Code
-.PHONY: proto sqlc setup lint fmt test smoke bench-gateway run-api run-rag run-rag-worker run-gateway run-mcp run-agent rag-reindex rag-eval agent-eval inference-bench
+.PHONY: ci-lint ci-local proto sqlc setup lint fmt test smoke bench-gateway run-api run-rag run-rag-worker run-gateway run-mcp run-agent rag-reindex rag-eval agent-eval inference-bench
 proto: ## Lint protos and regenerate Go and Python code
 	buf lint
 	buf generate
@@ -113,6 +113,12 @@ setup: ## Install Python dependencies
 	cd rag && uv sync
 	cd inference && uv sync
 	cd agent && uv sync
+
+ci-lint: ## Check the GitHub Actions workflow with actionlint
+	go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.9
+
+ci-local: ## Run one CI job locally with act, never loading local secrets (JOB=go|rag|python|proto|doc-comments|smoke)
+	./scripts/ci-local.sh $(JOB)
 
 lint: ## Lint Go, Python and protos
 	buf lint
