@@ -35,6 +35,7 @@ most common readers.
 | [mcp/README.md](../mcp/README.md) | how-to | Run the MCP server, create a token, connect Claude Code, Claude Desktop or MCP Inspector |
 | [agent/README.md](../agent/README.md) | how-to | Run the agent service, what each task status means, the guarantees, the evaluation |
 | [README](../README.md) | how-to + reference | Prerequisites, running locally, `make` targets, endpoint list |
+| [runbooks/](runbooks/README.md) | how-to | What to do when an alert fires (dead jobs), how to back up, test a restore and recover, how agent run state is cleaned up |
 | [learnings/](learnings/) | journal | Per-part notes: what was built, concepts, bugs hit, measurements, interview questions |
 | [learnings/ai/](learnings/ai/README.md) | explanation | Deep dive per AI technique around the models (guardrails: safety classifiers, logprobs, prompt injection, groundedness, PII redaction): how it works, how Enclave uses it, alternatives, pitfalls |
 | [learnings/infrastructure/](learnings/infrastructure/README.md) | explanation | Deep dive per tool (Postgres, Redis, Qdrant, object storage, gRPC, Docker, sqlc and goose): how it works inside, how Enclave uses it, other features, alternatives, commands, pitfalls |

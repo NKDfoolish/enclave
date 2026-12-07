@@ -41,6 +41,9 @@ make test              # unit tests + Go integration tests against enclave_test
 make smoke             # Go API -> Python RAG over gRPC; gateway starts with the real catalog
 ```
 
+Operations: `make backup`, `make restore-drill`, `make dead-jobs ARGS=list`, `make agent-cleanup`
+([runbooks](docs/runbooks/README.md)).
+
 Run `make help` for all commands. Start the API with `make run-api` and open http://localhost:8080
 to register, create a workspace, invite members, upload documents and choose which external AI
 providers the workspace allows.

@@ -32,3 +32,6 @@ inference/results/
 
 # Claude Code: personal overrides (the shared config is .claude/settings.json)
 .claude/settings.local.json
+
+# Backups (make backup, make restore-drill): real data, never committed
+/backups/

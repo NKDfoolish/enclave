@@ -101,6 +101,9 @@ object) is described in [docs/database.md](../database.md).
 | 70 | [Answer cache](operations.md#70-answer-cache) | a first question in a conversation | `rag/app/answering.py` `answer`, `domain/answer.py` `answer_cache_key` |
 | 71 | [Monthly budget](operations.md#71-monthly-budget) | every chat or embedding call | `gateway/internal/llm/app/service.go` `allowedRoutes` |
 | 72 | [Audit trail](operations.md#72-audit-trail) | an audited change; `GET .../audit-events` | `api/internal/auditlog`, `api/internal/audit` |
+| 73 | [Backup and restore drill](operations.md#73-backup-and-restore-drill) | `make backup`, `make restore-drill` | `scripts/backup.sh`, `scripts/restore-drill.sh` |
+| 74 | [Agent checkpoint cleanup](operations.md#74-agent-checkpoint-cleanup) | `make agent-cleanup` | `agent/src/agent/cleanup.py` |
+| 75 | [Dead jobs requeued](operations.md#75-dead-jobs-requeued) | `make dead-jobs` | `scripts/deadjobs` |
 
 ## Components
 

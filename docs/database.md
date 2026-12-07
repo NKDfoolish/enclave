@@ -463,8 +463,11 @@ library and changes with it. `thread_id` is the task ID.
 What the state holds: goal, workspace ID, search queries, sources (document IDs and titles), the
 read documents' text (up to 12,000 characters each), the comparison, the draft, the pending or
 approved action, usage counters and step log. Never the MCP token: it travels in LangGraph's
-runtime context, which is not saved (tested in `agent/tests/test_runs.py`). Rows are not deleted
-yet; a cleanup of finished threads is future work.
+runtime context, which is not saved (tested in `agent/tests/test_runs.py`).
+
+Retention (`make agent-cleanup`, flow 74): a thread idle more than 10 minutes keeps only its
+latest checkpoint; a thread idle longer than 30 days is deleted, and its task can no longer be
+resumed ([runbook](runbooks/agent-checkpoints.md)).
 
 ### audit_events
 

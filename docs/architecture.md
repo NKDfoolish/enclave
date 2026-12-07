@@ -507,6 +507,8 @@ What a user notices when one part is down, and what recovers by itself.
 | **Agent service** | New tasks are created but not started (`started: false`); open tasks show `unavailable`. Nothing else is affected. | Restart it; each task resumes from its last checkpoint when its owner clicks Resume (a fresh token is minted). |
 | **MCP server or gateway, during an agent run** | The run stops as `interrupted` at the step that failed; finished steps are kept. | Resume from the UI. |
 | **RAG server, for MCP tools** | `search_documents` / `get_document` return a tool error ("unavailable, try again later"), not a protocol error, so the client's model can say so. | Next call. |
+| **Data loss (disk, a bad migration)** | Whatever was written since the last backup is gone. | `make backup` / `make restore-drill` ([runbook](runbooks/backup-restore.md)); Qdrant rebuilt by `make rag-reindex`. |
+| *Not down:* **a job out of retries** | One document stays `failed` or a file is not deleted; alert `OutboxJobsDead` / `IngestDeadLetters`. | Fix the cause, `make dead-jobs` ([runbook](runbooks/dead-jobs.md)). |
 | *Not down:* **a workspace over the gateway's rate limit** | Chat answers `429 rate_limited` with `Retry-After` and "try again in N seconds" (shown in place of the answer); MCP tools return that message as a tool error; nothing is logged as an error. | Wait N seconds. The agent waits by itself (up to ~15 s per step), then interrupts the run. Flow 63, [ADR 0010](adr/0010-rate-limit-errors.md). |
 
 ## 9. Quality: what was measured

@@ -342,3 +342,90 @@ sequenceDiagram
     Note over PG: A trigger refuses UPDATE on audit_events
 ```
 
+### 73. Backup and restore drill
+
+`scripts/backup.sh`, `scripts/restore-drill.sh` (`make backup`, `make restore-drill`). Runbook:
+[backup-restore.md](../runbooks/backup-restore.md).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Op as Operator (make restore-drill)
+    participant PG as Postgres container
+    participant OS as Object storage
+    participant Dir as backups/time
+
+    Op->>PG: pg_dump --format=custom (one consistent snapshot)
+    PG-->>Dir: postgres.dump
+    Op->>OS: aws s3 sync s3://enclave-documents (after the dump)
+    OS-->>Dir: objects/
+    Op->>Dir: MANIFEST.sha256 of every file
+    Op->>Dir: shasum --check (fails on any changed or missing file)
+    Op->>PG: CREATE DATABASE enclave_restore_drill
+    Op->>PG: pg_restore --no-owner into it, timed
+    Op->>PG: compare goose version and row counts with the live database
+    Op->>Dir: every ready document's storage_key has its file
+    Op->>PG: DROP DATABASE enclave_restore_drill (also on failure)
+    alt any check failed
+        Op-->>Op: RESTORE DRILL FAILED, exit 1
+    else
+        Op-->>Op: restore drill passed, restore time printed
+    end
+```
+
+### 74. Agent checkpoint cleanup
+
+`agent/src/agent/cleanup.py`, rules in `agent/domain/retention.py` (`make agent-cleanup`).
+Runbook: [agent-checkpoints.md](../runbooks/agent-checkpoints.md).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Op as Operator or scheduler
+    participant C as agent.cleanup
+    participant PG as Postgres (schema agent_checkpoints)
+
+    Op->>C: make agent-cleanup (--retention-days 30, --dry-run?)
+    C->>PG: per thread: max(checkpoint ts), count(*) WHERE checkpoint_ns = ''
+    C->>C: cleanup_plan: idle > retention → delete, idle > 10 min with history → compact
+    alt dry run
+        C-->>Op: counts only
+    else
+        C->>PG: aprune(delete threads, strategy delete)
+        C->>PG: aprune(compact threads, strategy keep_latest), one transaction per thread
+        C-->>Op: done
+    end
+    Note over PG: A deleted thread's task can no longer be resumed
+```
+
+### 75. Dead jobs requeued
+
+`scripts/deadjobs` (`make dead-jobs`). Runbook: [dead-jobs.md](../runbooks/dead-jobs.md).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Op as Operator
+    participant T as deadjobs
+    participant PG as Postgres (outbox_jobs)
+    participant R as Redis (rag:ingest, rag:ingest:dead)
+
+    Note over Op: Alert OutboxJobsDead or IngestDeadLetters
+    Op->>T: list
+    T->>PG: SELECT ... WHERE dead_at IS NOT NULL
+    T->>R: XRANGE rag:ingest:dead
+    T-->>Op: kinds, attempts, last errors, document IDs
+    Op->>Op: fix the cause first
+    alt outbox job
+        Op->>T: requeue-outbox ID or all
+        T->>PG: UPDATE SET dead_at NULL, attempts 0, run_after now(), lease cleared
+        Note over PG: The worker claims it again on its next poll
+    else work that no longer makes sense
+        Op->>T: drop-outbox ID
+        T->>PG: DELETE (only if dead)
+    else ingest entry
+        Op->>T: requeue-ingest ID or all
+        T->>R: MULTI XADD rag:ingest document_id, XDEL the dead entry, EXEC
+    end
+```
+

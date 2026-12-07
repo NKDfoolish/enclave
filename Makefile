@@ -125,6 +125,13 @@ test: test-db ## Run Go and Python tests (Go integration tests use enclave_test)
 	cd inference && uv run pytest
 	cd agent && uv run pytest
 
+.PHONY: backup restore-drill agent-cleanup dead-jobs
+backup: ## Back up Postgres and the document files into backups/<time> (ARGS=dir to choose)
+	COMPOSE="$(COMPOSE)" ./scripts/backup.sh $(ARGS)
+
+restore-drill: ## Back up, restore into a scratch database, check it and time it (live data is only read)
+	COMPOSE="$(COMPOSE)" ./scripts/restore-drill.sh $(ARGS)
+
 smoke: ## End-to-end check: Go API calls Python RAG over gRPC
 	./scripts/smoke.sh
 
@@ -139,6 +146,12 @@ rag-reindex: ## Queue every ready document for indexing again (after changing th
 
 rag-eval: ## Evaluate Q&A on the sample documents (api, gateway, rag, worker running; ARGS=--ragas)
 	cd rag && PYTHONPATH=src:gen:. uv run --group eval python -m eval.run $(ARGS)
+
+dead-jobs: ## List or requeue work that ran out of retries (ARGS="list", "requeue-outbox ID|all", "requeue-ingest ID|all"); docs/runbooks/dead-jobs.md
+	go run ./scripts/deadjobs $(ARGS)
+
+agent-cleanup: ## Delete agent runs idle 30+ days, keep only the latest checkpoint of idle runs (ARGS=--dry-run)
+	cd agent && PYTHONPATH=src uv run python -m agent.cleanup $(ARGS)
 
 run-agent: ## Run the agent service (Part 7; needs mcp, api, gateway)
 	cd agent && PYTHONPATH=src uv run python -m agent.main
