@@ -34,6 +34,12 @@ func (r Role) CanManageMembers() bool {
 	return r == RoleAdmin
 }
 
+// CanViewAuditLog reports whether the role may read the workspace's audit trail: it names who
+// changed roles, settings and documents, an admin's concern.
+func (r Role) CanViewAuditLog() bool {
+	return r == RoleAdmin
+}
+
 // CanViewMembers reports whether the role may list members: clients see the workspace but not who
 // else belongs to it.
 func (r Role) CanViewMembers() bool {

@@ -17,10 +17,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"enclave/api/internal/auditlog"
 	"enclave/api/internal/authn"
 	documentdomain "enclave/api/internal/document/domain"
 	"enclave/api/internal/mcpaccess/domain"
 	workspacedomain "enclave/api/internal/workspace/domain"
+	"enclave/internal/platform/outbox"
 	"enclave/internal/platform/securetoken"
 )
 
@@ -90,11 +92,12 @@ type DraftInput struct {
 // Repository stores tokens. Methods on a member's tokens take the workspace and the owner, so a
 // query can never touch another member's token.
 type Repository interface {
-	CreateToken(ctx context.Context, token domain.Token, hash []byte) (domain.Token, error)
+	// CreateToken enqueues jobs (an audit event) in the same transaction as the insert.
+	CreateToken(ctx context.Context, token domain.Token, hash []byte, jobs ...outbox.Job) (domain.Token, error)
 	ActiveTokens(ctx context.Context, workspaceID, userID uuid.UUID, now time.Time) ([]domain.Token, error)
 	CountActiveTokens(ctx context.Context, workspaceID, userID uuid.UUID, now time.Time) (int, error)
 	// RevokeToken returns domain.ErrNotFound if no live token matches.
-	RevokeToken(ctx context.Context, workspaceID, userID, tokenID uuid.UUID, now time.Time) error
+	RevokeToken(ctx context.Context, workspaceID, userID, tokenID uuid.UUID, now time.Time, audit outbox.Job) error
 	// ActiveTokenByHash returns domain.ErrNotFound for an unknown, expired or revoked token.
 	ActiveTokenByHash(ctx context.Context, hash []byte, now time.Time) (domain.Token, error)
 	// RevokeTaskTokens ends every token minted for an agent task.
@@ -192,6 +195,15 @@ func (s *Service) CreateToken(ctx context.Context, caller authn.Principal, works
 		return domain.Token{}, "", domain.ErrTooManyTokens
 	}
 
+	// Agent tokens are not audited: one is minted per run, and the task records the run.
+	audit, err := auditlog.NewJob(auditlog.Event{
+		WorkspaceID: workspaceID, ActorID: caller.UserID, Action: auditlog.ActionMCPTokenCreated,
+		TargetType: "mcp_token", TargetID: name,
+		Details: map[string]string{"expires_at": now.Add(ttl).UTC().Format(time.RFC3339)},
+	})
+	if err != nil {
+		return domain.Token{}, "", err
+	}
 	random, _ := securetoken.New()
 	secret := domain.TokenPrefix + random
 	token, err := s.repo.CreateToken(ctx, domain.Token{
@@ -200,7 +212,7 @@ func (s *Service) CreateToken(ctx context.Context, caller authn.Principal, works
 		Name:        name,
 		ExpiresAt:   now.Add(ttl),
 		Kind:        domain.KindClient,
-	}, securetoken.Hash(secret))
+	}, securetoken.Hash(secret), audit)
 	if err != nil {
 		return domain.Token{}, "", fmt.Errorf("create token: %w", err)
 	}
@@ -258,7 +270,14 @@ func (s *Service) RevokeToken(ctx context.Context, caller authn.Principal, works
 	if _, err := s.requireMember(ctx, caller, workspaceID); err != nil {
 		return err
 	}
-	if err := s.repo.RevokeToken(ctx, workspaceID, caller.UserID, tokenID, s.now()); err != nil {
+	audit, err := auditlog.NewJob(auditlog.Event{
+		WorkspaceID: workspaceID, ActorID: caller.UserID, Action: auditlog.ActionMCPTokenRevoked,
+		TargetType: "mcp_token", TargetID: tokenID.String(),
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.repo.RevokeToken(ctx, workspaceID, caller.UserID, tokenID, s.now(), audit); err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			return err
 		}

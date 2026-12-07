@@ -41,6 +41,7 @@ A table has one writer. Other services may read it, never write it.
 | [memberships](#memberships) | Core API `workspace` | every Core API context, through `workspace/app` | 00002 |
 | [invitations](#invitations) | Core API `workspace` | — | 00002 |
 | [documents](#documents) | Core API `document` | RAG worker, RAG server (access re-check), `reindex.py` | 00003 |
+| [audit_events](#audit_events) | Core API `audit` (from `audit.record` outbox jobs) | — | 00013 |
 | [outbox_jobs](#outbox_jobs) | Core API (any context, through `platform/outbox`) | — | 00003 |
 | [workspace_ai_settings](#workspace_ai_settings) | Core API `workspace` | gateway (every call), Core API `mcpaccess` (every MCP call) | 00004, 00007, 00011, 00012 |
 | [mcp_tokens](#mcp_tokens) | Core API `mcpaccess` | — | 00007, 00008 |
@@ -73,6 +74,8 @@ erDiagram
     users ||--o{ agent_tasks : "owns"
     agent_tasks ||--o{ agent_approvals : "decisions"
     workspaces ||--o{ llm_usage : "billed to"
+    workspaces ||--o{ audit_events : "trail"
+    users |o--o{ audit_events : "actor"
     workspaces ||--o{ conversations : "contains"
     users ||--o{ conversations : "owns"
     conversations ||--o{ conversation_messages : "has"
@@ -173,6 +176,16 @@ erDiagram
         text decision
         timestamptz executed_at
         uuid document_id
+    }
+    audit_events {
+        uuid id PK
+        uuid workspace_id FK
+        uuid actor_id FK
+        text action
+        text target_type
+        text target_id
+        jsonb details
+        timestamptz occurred_at
     }
     llm_usage {
         bigint id PK
@@ -452,6 +465,30 @@ read documents' text (up to 12,000 characters each), the comparison, the draft, 
 approved action, usage counters and step log. Never the MCP token: it travels in LangGraph's
 runtime context, which is not saved (tested in `agent/tests/test_runs.py`). Rows are not deleted
 yet; a cleanup of finished threads is future work.
+
+### audit_events
+
+Who changed what in a workspace ([ADR 0015](adr/0015-audit-trail.md), flow 72). Owned by the Core
+API `audit` context, which inserts rows from `audit.record` outbox jobs; other contexts enqueue
+those jobs in the transaction of the change. Append-only: the trigger `audit_events_no_update`
+(function `audit_events_append_only()`) refuses every UPDATE. Queries:
+`api/internal/audit/infra/queries.sql`.
+
+| Column | Type | Null | Default | Meaning |
+|---|---|---|---|---|
+| `id` | uuid | no | | Primary key, generated when the job is enqueued, so a job run twice inserts once (`ON CONFLICT (id) DO NOTHING`). |
+| `workspace_id` | uuid | no | | FK → `workspaces`, cascade: the trail goes with the workspace. |
+| `actor_id` | uuid | yes | | FK → `users`, `ON DELETE SET NULL`: who made the change; NULL once the account is gone. |
+| `action` | text | no | | `member.role_changed`, `member.removed`, `member.joined`, `invitation.created`, `invitation.revoked`, `ai_settings.changed`, `document.updated`, `document.deleted`, `mcp_token.created`, `mcp_token.revoked`, `agent_action.decided` (`api/internal/auditlog`). |
+| `target_type` | text | no | | `user`, `email`, `invitation`, `workspace`, `document`, `mcp_token`, `agent_task`. |
+| `target_id` | text | no | | The target's ID; an e-mail address for a new invitation, the name for a new MCP token. |
+| `details` | jsonb | no | `'{}'` | Small string facts: new role, title and visibility before and after, provider list, budget, decision. Never document text, questions or secrets. |
+| `occurred_at` | timestamptz | no | | When the change was made (set when the job is enqueued). |
+| `recorded_at` | timestamptz | no | `now()` | When the worker wrote the row; usually about a second later. |
+
+Index: `audit_events_workspace_time_idx (workspace_id, occurred_at DESC, id DESC)` — one page of
+the trail by keyset: `WHERE workspace_id = $1 AND (occurred_at, id) < ($2, $3) ORDER BY
+occurred_at DESC, id DESC LIMIT n`.
 
 ### llm_usage
 

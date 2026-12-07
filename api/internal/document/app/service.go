@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"enclave/api/internal/auditlog"
 	"enclave/api/internal/authn"
 	"enclave/api/internal/document/domain"
 	workspacedomain "enclave/api/internal/workspace/domain"
@@ -53,11 +54,11 @@ type Repository interface {
 	Document(ctx context.Context, workspaceID, documentID uuid.UUID) (domain.Document, error)
 	DocumentByID(ctx context.Context, documentID uuid.UUID) (domain.Document, error)
 	Documents(ctx context.Context, query ListQuery) ([]domain.Document, error)
-	UpdateDetails(ctx context.Context, workspaceID, documentID uuid.UUID, title string, visibility domain.Visibility, syncIndex outbox.Job) (domain.Document, error)
+	UpdateDetails(ctx context.Context, workspaceID, documentID uuid.UUID, title string, visibility domain.Visibility, syncIndex, audit outbox.Job) (domain.Document, error)
 	MarkProcessing(ctx context.Context, workspaceID, documentID uuid.UUID, validate outbox.Job) error
 	MarkReady(ctx context.Context, documentID uuid.UUID, sha256 []byte, syncIndex outbox.Job) error
 	MarkFailed(ctx context.Context, documentID uuid.UUID, reason string, cleanup outbox.Job) error
-	DeleteDocument(ctx context.Context, workspaceID, documentID uuid.UUID, deleteFile, syncIndex outbox.Job) error
+	DeleteDocument(ctx context.Context, workspaceID, documentID uuid.UUID, deleteFile, syncIndex, audit outbox.Job) error
 	DocumentsInWorkspace(ctx context.Context, workspaceID uuid.UUID, ids []uuid.UUID) ([]domain.Document, error)
 	AbandonedUploads(ctx context.Context, createdBefore time.Time, limit int) ([]domain.Document, error)
 	DeleteAbandonedUpload(ctx context.Context, documentID uuid.UUID, cleanup outbox.Job) error
@@ -354,7 +355,18 @@ func (s *Service) UpdateDocument(ctx context.Context, caller authn.Principal, wo
 	if err != nil {
 		return domain.Document{}, err
 	}
-	updated, err := s.repo.UpdateDetails(ctx, workspaceID, documentID, title, visibility, syncJob)
+	audit, err := auditlog.NewJob(auditlog.Event{
+		WorkspaceID: workspaceID, ActorID: caller.UserID, Action: auditlog.ActionDocumentUpdated,
+		TargetType: "document", TargetID: documentID.String(),
+		Details: map[string]string{
+			"title_before": doc.Title, "title": title,
+			"visibility_before": string(doc.Visibility), "visibility": string(visibility),
+		},
+	})
+	if err != nil {
+		return domain.Document{}, err
+	}
+	updated, err := s.repo.UpdateDetails(ctx, workspaceID, documentID, title, visibility, syncJob, audit)
 	if err != nil {
 		return domain.Document{}, fmt.Errorf("update document %s: %w", documentID, err)
 	}
@@ -379,7 +391,15 @@ func (s *Service) DeleteDocument(ctx context.Context, caller authn.Principal, wo
 	if err != nil {
 		return err
 	}
-	if err := s.repo.DeleteDocument(ctx, workspaceID, documentID, deleteFile, syncIndex); err != nil {
+	audit, err := auditlog.NewJob(auditlog.Event{
+		WorkspaceID: workspaceID, ActorID: caller.UserID, Action: auditlog.ActionDocumentDeleted,
+		TargetType: "document", TargetID: documentID.String(),
+		Details: map[string]string{"title": doc.Title, "visibility": string(doc.Visibility)},
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.repo.DeleteDocument(ctx, workspaceID, documentID, deleteFile, syncIndex, audit); err != nil {
 		return fmt.Errorf("delete document %s: %w", documentID, err)
 	}
 	return nil

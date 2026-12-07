@@ -100,6 +100,7 @@ object) is described in [docs/database.md](../database.md).
 | 69 | [Embedding cache](operations.md#69-embedding-cache) | every embedding call | `gateway/internal/llm/app/service.go` `Embed` |
 | 70 | [Answer cache](operations.md#70-answer-cache) | a first question in a conversation | `rag/app/answering.py` `answer`, `domain/answer.py` `answer_cache_key` |
 | 71 | [Monthly budget](operations.md#71-monthly-budget) | every chat or embedding call | `gateway/internal/llm/app/service.go` `allowedRoutes` |
+| 72 | [Audit trail](operations.md#72-audit-trail) | an audited change; `GET .../audit-events` | `api/internal/auditlog`, `api/internal/audit` |
 
 ## Components
 

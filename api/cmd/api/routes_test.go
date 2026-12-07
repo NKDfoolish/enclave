@@ -28,6 +28,9 @@ import (
 
 	agentapp "enclave/api/internal/agent/app"
 	agentinfra "enclave/api/internal/agent/infra"
+	auditapp "enclave/api/internal/audit/app"
+	auditinfra "enclave/api/internal/audit/infra"
+	"enclave/api/internal/auditlog"
 	chatapp "enclave/api/internal/chat/app"
 	chatinfra "enclave/api/internal/chat/infra"
 	"enclave/api/internal/config"
@@ -55,6 +58,7 @@ type testEnv struct {
 	store       *objectstore.Store
 	documents   *documentapp.Service
 	worker      *outbox.Worker
+	audit       *auditapp.Service
 	searchIndex *recordingIndex
 	answerer    *fakeAnswerer
 	library     *fakeLibrary
@@ -110,7 +114,9 @@ func newTestEnv(t *testing.T) *testEnv {
 	library := &fakeLibrary{}
 	runner := &fakeRunner{runs: map[uuid.UUID]agentapp.Run{}}
 	mcpAccess := mcpaccessapp.NewService(workspaces, workspaces, documents, library, mcpaccessinfra.NewRepository(pool))
+	audit := auditapp.NewService(workspaces, auditinfra.NewRepository(pool))
 	svc := services{
+		audit: audit,
 		identity: identityapp.NewService(
 			identityinfra.NewRepository(pool),
 			identityinfra.NewRevocationStore(redisClient),
@@ -130,9 +136,10 @@ func newTestEnv(t *testing.T) *testEnv {
 	worker.Handle(documentapp.JobValidateUpload, documents.ValidateUpload)
 	worker.Handle(documentapp.JobDeleteObject, documents.DeleteObject)
 	worker.Handle(documentapp.JobSyncSearchIndex, documents.SyncSearchIndex)
+	worker.Handle(auditlog.JobRecord, audit.Record)
 
 	return &testEnv{
-		server: server, pool: pool, store: store, documents: documents, worker: worker,
+		server: server, pool: pool, store: store, documents: documents, worker: worker, audit: audit,
 		searchIndex: searchIndex, answerer: answerer, library: library, runner: runner,
 	}
 }

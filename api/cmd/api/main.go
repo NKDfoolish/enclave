@@ -14,6 +14,9 @@ import (
 	"time"
 
 	agentinfra "enclave/api/internal/agent/infra"
+	auditapp "enclave/api/internal/audit/app"
+	auditinfra "enclave/api/internal/audit/infra"
+	"enclave/api/internal/auditlog"
 	chatapp "enclave/api/internal/chat/app"
 	chatinfra "enclave/api/internal/chat/infra"
 	"enclave/api/internal/config"
@@ -95,7 +98,9 @@ func run(logger *slog.Logger) error {
 		documentinfra.NewSearchIndex(redisClient), cfg.MaxDocumentBytes)
 	mcpAccess := mcpaccessapp.NewService(workspaces, workspaces, documents,
 		mcpaccessinfra.NewLibrary(rag), mcpaccessinfra.NewRepository(pool))
+	audit := auditapp.NewService(workspaces, auditinfra.NewRepository(pool))
 	svc := services{
+		audit: audit,
 		identity: identityapp.NewService(
 			identityinfra.NewRepository(pool),
 			identityinfra.NewRevocationStore(redisClient),
@@ -135,6 +140,7 @@ func run(logger *slog.Logger) error {
 	worker.Handle(documentapp.JobValidateUpload, documents.ValidateUpload)
 	worker.Handle(documentapp.JobDeleteObject, documents.DeleteObject)
 	worker.Handle(documentapp.JobSyncSearchIndex, documents.SyncSearchIndex)
+	worker.Handle(auditlog.JobRecord, audit.Record)
 	worker.RegisterMetrics(registry)
 	background.Go(func() { worker.Run(ctx) })
 	background.Go(func() {

@@ -13,9 +13,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"enclave/api/internal/auditlog"
 	"enclave/api/internal/authn"
 	"enclave/api/internal/workspace/domain"
 	"enclave/internal/platform/email"
+	"enclave/internal/platform/outbox"
 	"enclave/internal/platform/securetoken"
 )
 
@@ -33,17 +35,19 @@ type Repository interface {
 	WorkspaceForUser(ctx context.Context, workspaceID, userID uuid.UUID) (domain.UserWorkspace, error)
 	Members(ctx context.Context, workspaceID uuid.UUID) ([]domain.Member, error)
 	IsMemberEmail(ctx context.Context, workspaceID uuid.UUID, email string) (bool, error)
-	ChangeRole(ctx context.Context, workspaceID, userID uuid.UUID, newRole domain.Role) error
-	RemoveMember(ctx context.Context, workspaceID, userID uuid.UUID) error
+	// Commands that change who can do what take an audit job and enqueue it in the same
+	// transaction as the change.
+	ChangeRole(ctx context.Context, workspaceID, userID uuid.UUID, newRole domain.Role, audit outbox.Job) error
+	RemoveMember(ctx context.Context, workspaceID, userID uuid.UUID, audit outbox.Job) error
 
-	CreateInvitation(ctx context.Context, invitation domain.Invitation) (domain.Invitation, error)
+	CreateInvitation(ctx context.Context, invitation domain.Invitation, audit outbox.Job) (domain.Invitation, error)
 	OpenInvitations(ctx context.Context, workspaceID uuid.UUID, now time.Time) ([]domain.Invitation, error)
 	InvitationByTokenHash(ctx context.Context, tokenHash []byte) (domain.Invitation, error)
-	AcceptInvitation(ctx context.Context, invitationID, userID uuid.UUID, now time.Time) error
-	RevokeInvitation(ctx context.Context, workspaceID, invitationID uuid.UUID, now time.Time) error
+	AcceptInvitation(ctx context.Context, invitationID, userID uuid.UUID, now time.Time, audit outbox.Job) error
+	RevokeInvitation(ctx context.Context, workspaceID, invitationID uuid.UUID, now time.Time, audit outbox.Job) error
 
 	AISettings(ctx context.Context, workspaceID uuid.UUID) (domain.AISettings, error)
-	SaveAISettings(ctx context.Context, workspaceID uuid.UUID, settings domain.AISettings, updatedBy uuid.UUID) (domain.AISettings, error)
+	SaveAISettings(ctx context.Context, workspaceID uuid.UUID, settings domain.AISettings, updatedBy uuid.UUID, audit outbox.Job) (domain.AISettings, error)
 }
 
 type Service struct {
@@ -122,7 +126,14 @@ func (s *Service) ChangeRole(ctx context.Context, caller authn.Principal, worksp
 		return invalidInput("role must be admin, staff or client")
 	}
 
-	if err := s.repo.ChangeRole(ctx, workspaceID, userID, role); err != nil {
+	audit, err := auditlog.NewJob(auditlog.Event{
+		WorkspaceID: workspaceID, ActorID: caller.UserID, Action: auditlog.ActionRoleChanged,
+		TargetType: "user", TargetID: userID.String(), Details: map[string]string{"role": string(role)},
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.repo.ChangeRole(ctx, workspaceID, userID, role, audit); err != nil {
 		return fmt.Errorf("change role of user %s in workspace %s: %w", userID, workspaceID, err)
 	}
 	return nil
@@ -133,7 +144,14 @@ func (s *Service) RemoveMember(ctx context.Context, caller authn.Principal, work
 	if err := s.requireMemberManager(ctx, caller, workspaceID); err != nil {
 		return err
 	}
-	if err := s.repo.RemoveMember(ctx, workspaceID, userID); err != nil {
+	audit, err := auditlog.NewJob(auditlog.Event{
+		WorkspaceID: workspaceID, ActorID: caller.UserID, Action: auditlog.ActionMemberRemoved,
+		TargetType: "user", TargetID: userID.String(),
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.repo.RemoveMember(ctx, workspaceID, userID, audit); err != nil {
 		return fmt.Errorf("remove user %s from workspace %s: %w", userID, workspaceID, err)
 	}
 	return nil
@@ -167,6 +185,13 @@ func (s *Service) Invite(ctx context.Context, caller authn.Principal, workspaceI
 		return InviteResult{}, domain.ErrAlreadyMember
 	}
 
+	audit, err := auditlog.NewJob(auditlog.Event{
+		WorkspaceID: workspaceID, ActorID: caller.UserID, Action: auditlog.ActionInvitationCreated,
+		TargetType: "email", TargetID: address, Details: map[string]string{"role": string(role)},
+	})
+	if err != nil {
+		return InviteResult{}, err
+	}
 	token, tokenHash := securetoken.New()
 	invitation, err := s.repo.CreateInvitation(ctx, domain.Invitation{
 		WorkspaceID: workspaceID,
@@ -175,7 +200,7 @@ func (s *Service) Invite(ctx context.Context, caller authn.Principal, workspaceI
 		TokenHash:   tokenHash,
 		InvitedBy:   caller.UserID,
 		ExpiresAt:   s.now().Add(invitationTTL),
-	})
+	}, audit)
 	if err != nil {
 		return InviteResult{}, fmt.Errorf("create invitation: %w", err)
 	}
@@ -199,7 +224,14 @@ func (s *Service) RevokeInvitation(ctx context.Context, caller authn.Principal, 
 	if err := s.requireMemberManager(ctx, caller, workspaceID); err != nil {
 		return err
 	}
-	if err := s.repo.RevokeInvitation(ctx, workspaceID, invitationID, s.now()); err != nil {
+	audit, err := auditlog.NewJob(auditlog.Event{
+		WorkspaceID: workspaceID, ActorID: caller.UserID, Action: auditlog.ActionInvitationRevoked,
+		TargetType: "invitation", TargetID: invitationID.String(),
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.repo.RevokeInvitation(ctx, workspaceID, invitationID, s.now(), audit); err != nil {
 		return fmt.Errorf("revoke invitation %s: %w", invitationID, err)
 	}
 	return nil
@@ -226,7 +258,14 @@ func (s *Service) AcceptInvitation(ctx context.Context, caller authn.Principal, 
 		return domain.UserWorkspace{}, domain.ErrInvitationEmailMismatch
 	}
 
-	if err := s.repo.AcceptInvitation(ctx, invitation.ID, caller.UserID, s.now()); err != nil {
+	audit, err := auditlog.NewJob(auditlog.Event{
+		WorkspaceID: invitation.WorkspaceID, ActorID: caller.UserID, Action: auditlog.ActionMemberJoined,
+		TargetType: "user", TargetID: caller.UserID.String(), Details: map[string]string{"role": string(invitation.Role)},
+	})
+	if err != nil {
+		return domain.UserWorkspace{}, err
+	}
+	if err := s.repo.AcceptInvitation(ctx, invitation.ID, caller.UserID, s.now(), audit); err != nil {
 		return domain.UserWorkspace{}, fmt.Errorf("accept invitation %s: %w", invitation.ID, err)
 	}
 	return s.membership(ctx, caller, invitation.WorkspaceID)

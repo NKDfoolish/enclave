@@ -251,6 +251,7 @@ async function openWorkspace(workspaceID) {
   }
   if (isAdmin) {
     await loadInvitations();
+    await loadAuditEvents();
   }
   $("mcp-token-new").hidden = true;
   await loadMCPTokens();
@@ -417,8 +418,12 @@ function formatSize(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+// memberNames maps user IDs to display names, for the audit log; filled by loadMembers.
+let memberNames = new Map();
+
 async function loadMembers(isAdmin) {
   const { members } = await api("GET", `/v1/workspaces/${currentWorkspace.id}/members`);
+  memberNames = new Map(members.map((member) => [member.user_id, member.display_name]));
   const rows = $("member-rows");
   rows.replaceChildren();
   for (const member of members) {
@@ -471,6 +476,39 @@ async function removeMember(member) {
     await openWorkspace(currentWorkspace.id);
   });
 }
+
+// --- Audit log (admins) -------------------------------------------------------------------
+
+let auditCursor = null;
+
+// loadAuditEvents shows the newest audit events, or appends the next page when more is true.
+async function loadAuditEvents(more = false) {
+  const query = more && auditCursor ? `?cursor=${encodeURIComponent(auditCursor)}` : "";
+  const page = await api("GET", `/v1/workspaces/${currentWorkspace.id}/audit-events${query}`);
+  const list = $("audit-list");
+  if (!more) {
+    list.replaceChildren();
+  }
+  for (const event of page.events) {
+    list.append(element("li", auditLine(event)));
+  }
+  if (!more && page.events.length === 0) {
+    list.append(element("li", "No changes recorded yet.", "muted"));
+  }
+  auditCursor = page.next_cursor;
+  $("audit-more").hidden = !auditCursor;
+}
+
+// auditLine describes one event: when, who, what, on what, with its details.
+function auditLine(event) {
+  const actor = event.actor_id ? memberNames.get(event.actor_id) || event.actor_id : "a deleted user";
+  const target = memberNames.get(event.target_id) || event.target_id;
+  const details = Object.entries(event.details).map(([key, value]) => `${key}=${value}`).join(", ");
+  const when = new Date(event.occurred_at).toLocaleString();
+  return `${when} · ${actor} · ${event.action} · ${event.target_type} ${target}${details ? ` (${details})` : ""}`;
+}
+
+$("audit-more").addEventListener("click", () => attempt(() => loadAuditEvents(true)));
 
 // --- AI settings --------------------------------------------------------------------------
 

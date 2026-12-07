@@ -91,3 +91,11 @@ sql:
       go:
         <<: *go
         out: api/internal/agent/infra/db
+
+  - engine: postgresql
+    schema: migrations
+    queries: api/internal/audit/infra/queries.sql
+    gen:
+      go:
+        <<: *go
+        out: api/internal/audit/infra/db

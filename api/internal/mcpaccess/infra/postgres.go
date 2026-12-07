@@ -17,33 +17,40 @@ import (
 
 	"enclave/api/internal/mcpaccess/domain"
 	"enclave/api/internal/mcpaccess/infra/db"
+	"enclave/internal/platform/outbox"
 )
 
 // Repository stores MCP tokens in Postgres.
 type Repository struct {
+	pool    *pgxpool.Pool // to begin transactions
 	queries *db.Queries
 }
 
 // NewRepository returns a Repository backed by pool.
 func NewRepository(pool *pgxpool.Pool) *Repository {
-	return &Repository{queries: db.New(pool)}
+	return &Repository{pool: pool, queries: db.New(pool)}
 }
 
 // CreateToken inserts a token with the hash of its secret and returns the stored row.
-func (r *Repository) CreateToken(ctx context.Context, token domain.Token, hash []byte) (domain.Token, error) {
-	row, err := r.queries.CreateToken(ctx, db.CreateTokenParams{
-		WorkspaceID: token.WorkspaceID,
-		UserID:      token.UserID,
-		Name:        token.Name,
-		TokenHash:   hash,
-		ExpiresAt:   token.ExpiresAt,
-		Kind:        string(token.Kind),
-		TaskID:      token.TaskID,
-	})
-	if err != nil {
-		return domain.Token{}, fmt.Errorf("insert mcp token: %w", err)
-	}
-	return toToken(db.ActiveTokenByHashRow(row)), nil
+func (r *Repository) CreateToken(ctx context.Context, token domain.Token, hash []byte, jobs ...outbox.Job) (domain.Token, error) {
+	var created domain.Token
+	err := r.inTx(ctx, func(q *db.Queries) error {
+		row, err := q.CreateToken(ctx, db.CreateTokenParams{
+			WorkspaceID: token.WorkspaceID,
+			UserID:      token.UserID,
+			Name:        token.Name,
+			TokenHash:   hash,
+			ExpiresAt:   token.ExpiresAt,
+			Kind:        string(token.Kind),
+			TaskID:      token.TaskID,
+		})
+		if err != nil {
+			return fmt.Errorf("insert mcp token: %w", err)
+		}
+		created = toToken(db.ActiveTokenByHashRow(row))
+		return nil
+	}, jobs...)
+	return created, err
 }
 
 // ActiveTokens lists a member's live tokens in a workspace, newest first.
@@ -69,17 +76,35 @@ func (r *Repository) CountActiveTokens(ctx context.Context, workspaceID, userID 
 }
 
 // RevokeToken marks one of the member's tokens revoked, or returns domain.ErrNotFound.
-func (r *Repository) RevokeToken(ctx context.Context, workspaceID, userID, tokenID uuid.UUID, now time.Time) error {
-	revoked, err := r.queries.RevokeToken(ctx, db.RevokeTokenParams{
-		ID: tokenID, WorkspaceID: workspaceID, UserID: userID, RevokedAt: &now,
+func (r *Repository) RevokeToken(ctx context.Context, workspaceID, userID, tokenID uuid.UUID, now time.Time, audit outbox.Job) error {
+	return r.inTx(ctx, func(q *db.Queries) error {
+		revoked, err := q.RevokeToken(ctx, db.RevokeTokenParams{
+			ID: tokenID, WorkspaceID: workspaceID, UserID: userID, RevokedAt: &now,
+		})
+		if err != nil {
+			return fmt.Errorf("revoke mcp token: %w", err)
+		}
+		if revoked == 0 {
+			return domain.ErrNotFound
+		}
+		return nil
+	}, audit)
+}
+
+// inTx runs fn in one transaction, with queries bound to it, then enqueues jobs (audit events)
+// in the same transaction, so they commit with fn's changes or not at all.
+func (r *Repository) inTx(ctx context.Context, fn func(q *db.Queries) error, jobs ...outbox.Job) error {
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if err := fn(r.queries.WithTx(tx)); err != nil {
+			return err
+		}
+		for _, job := range jobs {
+			if err := outbox.Enqueue(ctx, tx, job); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("revoke mcp token: %w", err)
-	}
-	if revoked == 0 {
-		return domain.ErrNotFound
-	}
-	return nil
 }
 
 // ActiveTokenByHash returns the live token with this secret hash, or domain.ErrNotFound.

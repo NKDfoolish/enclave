@@ -16,16 +16,18 @@ import (
 
 	"enclave/api/internal/agent/domain"
 	"enclave/api/internal/agent/infra/db"
+	"enclave/internal/platform/outbox"
 )
 
 // Repository stores tasks and approvals in Postgres.
 type Repository struct {
+	pool    *pgxpool.Pool // to begin transactions
 	queries *db.Queries
 }
 
 // NewRepository returns a Repository backed by pool.
 func NewRepository(pool *pgxpool.Pool) *Repository {
-	return &Repository{queries: db.New(pool)}
+	return &Repository{pool: pool, queries: db.New(pool)}
 }
 
 // CreateTask inserts a task for its owner.
@@ -76,19 +78,24 @@ func (r *Repository) CancelTask(ctx context.Context, workspaceID, userID, taskID
 }
 
 // RecordDecision stores a decision; the same action with the same inputs keeps its first one.
-func (r *Repository) RecordDecision(ctx context.Context, a domain.Approval) (domain.Approval, error) {
-	row, err := r.queries.RecordDecision(ctx, db.RecordDecisionParams{
-		TaskID:    a.TaskID,
-		ActionID:  a.ActionID,
-		Action:    a.Action,
-		ArgsHash:  a.ArgsHash,
-		Decision:  string(a.Decision),
-		DecidedBy: a.DecidedBy,
+func (r *Repository) RecordDecision(ctx context.Context, a domain.Approval, audit outbox.Job) (domain.Approval, error) {
+	var recorded domain.Approval
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		row, err := r.queries.WithTx(tx).RecordDecision(ctx, db.RecordDecisionParams{
+			TaskID:    a.TaskID,
+			ActionID:  a.ActionID,
+			Action:    a.Action,
+			ArgsHash:  a.ArgsHash,
+			Decision:  string(a.Decision),
+			DecidedBy: a.DecidedBy,
+		})
+		if err != nil {
+			return fmt.Errorf("insert agent approval: %w", err)
+		}
+		recorded = toApproval(row)
+		return outbox.Enqueue(ctx, tx, audit)
 	})
-	if err != nil {
-		return domain.Approval{}, fmt.Errorf("insert agent approval: %w", err)
-	}
-	return toApproval(row), nil
+	return recorded, err
 }
 
 // Approval returns the decision on exactly these inputs, or domain.ErrNotFound.

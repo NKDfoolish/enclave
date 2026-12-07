@@ -12,6 +12,8 @@ import (
 	agentapp "enclave/api/internal/agent/app"
 	agentdomain "enclave/api/internal/agent/domain"
 	agenttransport "enclave/api/internal/agent/transport"
+	auditapp "enclave/api/internal/audit/app"
+	audittransport "enclave/api/internal/audit/transport"
 	chatapp "enclave/api/internal/chat/app"
 	chattransport "enclave/api/internal/chat/transport"
 	"enclave/api/internal/config"
@@ -31,6 +33,7 @@ import (
 
 // services are the dependencies the HTTP layer exposes, built once in run().
 type services struct {
+	audit     *auditapp.Service
 	identity  *identityapp.Service
 	workspace *workspaceapp.Service
 	document  *documentapp.Service
@@ -56,6 +59,7 @@ func routes(cfg config.Config, logger *slog.Logger, svc services, registry prome
 	chattransport.NewHandler(svc.chat, logger).RegisterRoutes(mux, identity.RequireAuth)
 	mcpaccesstransport.NewHandler(svc.mcpaccess, logger).RegisterRoutes(mux, identity.RequireAuth)
 	agenttransport.NewHandler(svc.agent, logger).RegisterRoutes(mux, identity.RequireAuth)
+	audittransport.NewHandler(svc.audit, logger).RegisterRoutes(mux, identity.RequireAuth)
 
 	// Unknown /v1 paths get a JSON 404 instead of falling through to the web UI.
 	mux.HandleFunc("/v1/", func(w http.ResponseWriter, r *http.Request) {

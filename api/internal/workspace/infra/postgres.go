@@ -17,6 +17,7 @@ import (
 
 	"enclave/api/internal/workspace/domain"
 	"enclave/api/internal/workspace/infra/db"
+	"enclave/internal/platform/outbox"
 	"enclave/internal/platform/postgres"
 )
 
@@ -30,10 +31,19 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 	return &Repository{pool: pool, queries: db.New(pool)}
 }
 
-// inTx runs fn in one transaction, with queries bound to it.
-func (r *Repository) inTx(ctx context.Context, fn func(q *db.Queries) error) error {
+// inTx runs fn in one transaction, with queries bound to it, then enqueues jobs (audit
+// events) in the same transaction, so they commit with fn's changes or not at all.
+func (r *Repository) inTx(ctx context.Context, fn func(q *db.Queries) error, jobs ...outbox.Job) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		return fn(r.queries.WithTx(tx))
+		if err := fn(r.queries.WithTx(tx)); err != nil {
+			return err
+		}
+		for _, job := range jobs {
+			if err := outbox.Enqueue(ctx, tx, job); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -121,7 +131,7 @@ func (r *Repository) IsMemberEmail(ctx context.Context, workspaceID uuid.UUID, e
 }
 
 // ChangeRole updates a member's role, refusing to demote the last admin.
-func (r *Repository) ChangeRole(ctx context.Context, workspaceID, userID uuid.UUID, newRole domain.Role) error {
+func (r *Repository) ChangeRole(ctx context.Context, workspaceID, userID uuid.UUID, newRole domain.Role, audit outbox.Job) error {
 	return r.inTx(ctx, func(q *db.Queries) error {
 		currentRole, adminCount, err := lockMember(ctx, q, workspaceID, userID)
 		if err != nil {
@@ -136,13 +146,13 @@ func (r *Repository) ChangeRole(ctx context.Context, workspaceID, userID uuid.UU
 			return fmt.Errorf("update role: %w", err)
 		}
 		return nil
-	})
+	}, audit)
 }
 
 // RemoveMember deletes a membership, refusing to remove the last admin. Because roles are
 // read from the database on every request, the removed user loses access immediately,
 // even with a session that is still valid.
-func (r *Repository) RemoveMember(ctx context.Context, workspaceID, userID uuid.UUID) error {
+func (r *Repository) RemoveMember(ctx context.Context, workspaceID, userID uuid.UUID, audit outbox.Job) error {
 	return r.inTx(ctx, func(q *db.Queries) error {
 		currentRole, adminCount, err := lockMember(ctx, q, workspaceID, userID)
 		if err != nil {
@@ -157,7 +167,7 @@ func (r *Repository) RemoveMember(ctx context.Context, workspaceID, userID uuid.
 			return fmt.Errorf("delete membership: %w", err)
 		}
 		return nil
-	})
+	}, audit)
 }
 
 // lockMember locks the workspace row so concurrent role changes run one at a time, then
@@ -190,7 +200,7 @@ func lockMember(ctx context.Context, q *db.Queries, workspaceID, userID uuid.UUI
 
 // CreateInvitation stores a new invitation, closing expired ones for the same email first
 // (see CloseExpiredInvitations in queries.sql).
-func (r *Repository) CreateInvitation(ctx context.Context, invitation domain.Invitation) (domain.Invitation, error) {
+func (r *Repository) CreateInvitation(ctx context.Context, invitation domain.Invitation, audit outbox.Job) (domain.Invitation, error) {
 	err := r.inTx(ctx, func(q *db.Queries) error {
 		err := q.CloseExpiredInvitations(ctx, db.CloseExpiredInvitationsParams{
 			WorkspaceID: invitation.WorkspaceID, Email: invitation.Email,
@@ -215,7 +225,7 @@ func (r *Repository) CreateInvitation(ctx context.Context, invitation domain.Inv
 		}
 		invitation.ID, invitation.CreatedAt = created.ID, created.CreatedAt
 		return nil
-	})
+	}, audit)
 	if err != nil {
 		return domain.Invitation{}, err
 	}
@@ -269,7 +279,7 @@ func (r *Repository) InvitationByTokenHash(ctx context.Context, tokenHash []byte
 
 // AcceptInvitation marks the invitation accepted and creates the membership in one
 // transaction (see MarkInvitationAccepted in queries.sql for the concurrency check).
-func (r *Repository) AcceptInvitation(ctx context.Context, invitationID, userID uuid.UUID, now time.Time) error {
+func (r *Repository) AcceptInvitation(ctx context.Context, invitationID, userID uuid.UUID, now time.Time, audit outbox.Job) error {
 	return r.inTx(ctx, func(q *db.Queries) error {
 		accepted, err := q.MarkInvitationAccepted(ctx, db.MarkInvitationAcceptedParams{ID: invitationID, Now: now})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -289,19 +299,21 @@ func (r *Repository) AcceptInvitation(ctx context.Context, invitationID, userID 
 			return fmt.Errorf("insert membership: %w", err)
 		}
 		return nil
-	})
+	}, audit)
 }
 
 // RevokeInvitation marks an open invitation revoked, or returns domain.ErrNotFound.
-func (r *Repository) RevokeInvitation(ctx context.Context, workspaceID, invitationID uuid.UUID, now time.Time) error {
-	revoked, err := r.queries.RevokeInvitation(ctx, db.RevokeInvitationParams{
-		WorkspaceID: workspaceID, ID: invitationID, Now: now,
-	})
-	if err != nil {
-		return fmt.Errorf("revoke invitation: %w", err)
-	}
-	if revoked == 0 {
-		return domain.ErrNotFound
-	}
-	return nil
+func (r *Repository) RevokeInvitation(ctx context.Context, workspaceID, invitationID uuid.UUID, now time.Time, audit outbox.Job) error {
+	return r.inTx(ctx, func(q *db.Queries) error {
+		revoked, err := q.RevokeInvitation(ctx, db.RevokeInvitationParams{
+			WorkspaceID: workspaceID, ID: invitationID, Now: now,
+		})
+		if err != nil {
+			return fmt.Errorf("revoke invitation: %w", err)
+		}
+		if revoked == 0 {
+			return domain.ErrNotFound
+		}
+		return nil
+	}, audit)
 }

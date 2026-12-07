@@ -461,6 +461,10 @@ retries by itself ([ADR 0010](adr/0010-rate-limit-errors.md), flow 63).
   their cited sources do not support. Document chunks that address an AI reader are flagged at
   indexing and never searched. Guardrails limit what the model can be made to say; access
   control before the prompt (§7.1) remains what keeps data private.
+- Audit trail ([ADR 0015](adr/0015-audit-trail.md), flow 72): role, invitation, AI-settings,
+  document, MCP-token and agent-approval changes enqueue an `audit.record` outbox job in their
+  own transaction; the `audit` context writes it to the append-only `audit_events` table, which
+  only admins can read.
 
 ### 7.7 Observability
 

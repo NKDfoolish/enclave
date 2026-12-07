@@ -142,7 +142,7 @@ func (r *Repository) Documents(ctx context.Context, q app.ListQuery) ([]domain.D
 
 // UpdateDetails changes the title and visibility and queues the search index update in the
 // same transaction, so an unshare always reaches the index.
-func (r *Repository) UpdateDetails(ctx context.Context, workspaceID, documentID uuid.UUID, title string, visibility domain.Visibility, syncIndex outbox.Job) (domain.Document, error) {
+func (r *Repository) UpdateDetails(ctx context.Context, workspaceID, documentID uuid.UUID, title string, visibility domain.Visibility, syncIndex, audit outbox.Job) (domain.Document, error) {
 	var updated domain.Document
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		q := r.queries.WithTx(tx)
@@ -158,7 +158,10 @@ func (r *Repository) UpdateDetails(ctx context.Context, workspaceID, documentID 
 		if updated, err = getDocument(ctx, q, workspaceID, documentID); err != nil {
 			return err
 		}
-		return outbox.Enqueue(ctx, tx, syncIndex)
+		if err := outbox.Enqueue(ctx, tx, syncIndex); err != nil {
+			return err
+		}
+		return outbox.Enqueue(ctx, tx, audit)
 	})
 	return updated, err
 }
@@ -210,7 +213,7 @@ func (r *Repository) MarkFailed(ctx context.Context, documentID uuid.UUID, reaso
 // DeleteDocument removes the row, which blocks access at once, and queues deleting the stored file
 // and the document's search index entries. All happen in one transaction: there is never a
 // deleted document whose file or passages are forgotten.
-func (r *Repository) DeleteDocument(ctx context.Context, workspaceID, documentID uuid.UUID, deleteFile, syncIndex outbox.Job) error {
+func (r *Repository) DeleteDocument(ctx context.Context, workspaceID, documentID uuid.UUID, deleteFile, syncIndex, audit outbox.Job) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		deleted, err := r.queries.WithTx(tx).DeleteDocument(ctx, db.DeleteDocumentParams{
 			WorkspaceID: workspaceID, ID: documentID,
@@ -221,10 +224,12 @@ func (r *Repository) DeleteDocument(ctx context.Context, workspaceID, documentID
 		if deleted == 0 {
 			return domain.ErrNotFound
 		}
-		if err := outbox.Enqueue(ctx, tx, deleteFile); err != nil {
-			return err
+		for _, job := range []outbox.Job{deleteFile, syncIndex, audit} {
+			if err := outbox.Enqueue(ctx, tx, job); err != nil {
+				return err
+			}
 		}
-		return outbox.Enqueue(ctx, tx, syncIndex)
+		return nil
 	})
 }
 

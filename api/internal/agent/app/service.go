@@ -21,11 +21,13 @@ import (
 	"github.com/google/uuid"
 
 	"enclave/api/internal/agent/domain"
+	"enclave/api/internal/auditlog"
 	"enclave/api/internal/authn"
 	documentapp "enclave/api/internal/document/app"
 	documentdomain "enclave/api/internal/document/domain"
 	mcpaccessdomain "enclave/api/internal/mcpaccess/domain"
 	workspacedomain "enclave/api/internal/workspace/domain"
+	"enclave/internal/platform/outbox"
 )
 
 // Memberships is the part of the workspace context the agent depends on.
@@ -52,7 +54,8 @@ type Repository interface {
 	Tasks(ctx context.Context, workspaceID, userID uuid.UUID) ([]domain.Task, error)
 	// CancelTask returns domain.ErrNotFound if the task is missing or already cancelled.
 	CancelTask(ctx context.Context, workspaceID, userID, taskID uuid.UUID, now time.Time) error
-	RecordDecision(ctx context.Context, approval domain.Approval) (domain.Approval, error)
+	// RecordDecision enqueues audit in the same transaction as the decision.
+	RecordDecision(ctx context.Context, approval domain.Approval, audit outbox.Job) (domain.Approval, error)
 	// Approval returns domain.ErrNotFound when no decision matches these exact inputs.
 	Approval(ctx context.Context, taskID uuid.UUID, actionID string, argsHash []byte) (domain.Approval, error)
 	MarkExecuted(ctx context.Context, approvalID, documentID uuid.UUID, now time.Time) error
@@ -213,6 +216,14 @@ func (s *Service) Decide(ctx context.Context, caller authn.Principal, workspaceI
 	if in.Approve {
 		decision = domain.DecisionApproved
 	}
+	audit, err := auditlog.NewJob(auditlog.Event{
+		WorkspaceID: workspaceID, ActorID: caller.UserID, Action: auditlog.ActionAgentActionDecided,
+		TargetType: "agent_task", TargetID: task.ID.String(),
+		Details: map[string]string{"action": pending.Action, "action_id": pending.ActionID, "decision": string(decision)},
+	})
+	if err != nil {
+		return err
+	}
 	if _, err := s.repo.RecordDecision(ctx, domain.Approval{
 		TaskID:    task.ID,
 		ActionID:  pending.ActionID,
@@ -220,7 +231,7 @@ func (s *Service) Decide(ctx context.Context, caller authn.Principal, workspaceI
 		ArgsHash:  hash,
 		Decision:  decision,
 		DecidedBy: &caller.UserID,
-	}); err != nil {
+	}, audit); err != nil {
 		return fmt.Errorf("record decision: %w", err)
 	}
 

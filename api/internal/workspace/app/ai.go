@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
 
+	"enclave/api/internal/auditlog"
 	"enclave/api/internal/authn"
 	"enclave/api/internal/workspace/domain"
 )
@@ -84,12 +86,37 @@ func (s *Service) UpdateAISettings(ctx context.Context, caller authn.Principal, 
 		}
 		next.MonthlyBudgetMicroUSD = budget
 	}
-	settings, err := s.repo.SaveAISettings(ctx, workspaceID, next, caller.UserID)
+	audit, err := auditlog.NewJob(auditlog.Event{
+		WorkspaceID: workspaceID, ActorID: caller.UserID, Action: auditlog.ActionAISettingsChanged,
+		TargetType: "workspace", TargetID: workspaceID.String(), Details: aiSettingsDetails(next),
+	})
+	if err != nil {
+		return domain.AISettings{}, err
+	}
+	settings, err := s.repo.SaveAISettings(ctx, workspaceID, next, caller.UserID, audit)
 	if err != nil {
 		return domain.AISettings{}, fmt.Errorf("save ai settings of workspace %s: %w", workspaceID, err)
 	}
 	settings.SpentThisMonthMicroUSD = current.SpentThisMonthMicroUSD
 	return settings, nil
+}
+
+// aiSettingsDetails summarises settings for the audit trail.
+func aiSettingsDetails(settings domain.AISettings) map[string]string {
+	providers := make([]string, len(settings.ExternalProviders))
+	for i, provider := range settings.ExternalProviders {
+		providers[i] = string(provider)
+	}
+	budget := "none"
+	if settings.MonthlyBudgetMicroUSD != nil {
+		budget = strconv.FormatInt(*settings.MonthlyBudgetMicroUSD, 10)
+	}
+	return map[string]string{
+		"external_providers":      strings.Join(providers, ","),
+		"mcp_clients_allowed":     strconv.FormatBool(settings.MCPClientsAllowed),
+		"redact_pii":              strconv.FormatBool(settings.RedactPII),
+		"monthly_budget_microusd": budget,
+	}
 }
 
 // parseExternalProviders validates every name and returns them sorted without duplicates.

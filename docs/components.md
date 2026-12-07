@@ -132,6 +132,7 @@ flowchart TB
 | `document` | documents, stored files, index sync | `workspace` (role) | who may see or change a document; status machine; outbox jobs ([ADR 0003](adr/0003-document-storage.md)) |
 | `chat` | conversations, messages | `workspace` (role), `document` (readable now?), RAG (answers) | owner-only conversations, hiding answers whose sources became unreadable ([ADR 0005](adr/0005-rag-and-qa.md)) |
 | `mcpaccess` | MCP tokens (client and agent kinds) | `workspace` (role, MCP policy), `document` (may this member read it?), RAG (search, document text), `agent` (execute an approved draft) | owner-only tokens; token → member's *current* role on every call; policy checked on every call for client tokens; `save_draft` only for an agent token of the same task ([ADR 0008](adr/0008-mcp-server.md), [ADR 0009](adr/0009-agent.md)) |
+| `audit` | the audit trail (`audit_events`) | `workspace` (role) | only admins read it; rows come only from `audit.record` outbox jobs, inserted once per event ID ([ADR 0015](adr/0015-audit-trail.md)) |
 | `agent` | agent tasks, approvals | `workspace` (membership), `mcpaccess` (mint and revoke task tokens), `document` (`SaveText`), the agent service (runs) | owner-only tasks; approval bound to the inputs hash; idempotent execution by a derived document ID; cancelled tasks accept nothing ([ADR 0009](adr/0009-agent.md)) |
 
 `mcpaccess` and `agent` depend on each other in opposite directions (`agent` mints tokens;
@@ -146,6 +147,7 @@ Other packages in `api/internal/`:
 
 | Package | Purpose |
 |---|---|
+| `auditlog` | `Event`, the audited `Action` names and `NewJob`, which turns an event into an `audit.record` outbox job. `workspace`, `document`, `mcpaccess` and `agent` build one per audited command and pass it to their repository, which enqueues it in the change's transaction ([ADR 0015](adr/0015-audit-trail.md)). |
 | `authn` | The `Principal` (user ID, email) put in the request context by `RequireAuth`; shared by every context. |
 | `config` | Reads and validates every `API_*` setting at startup, reporting all problems at once. |
 | `diagnostics` | `/healthz` and the debug RAG ping. |

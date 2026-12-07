@@ -304,3 +304,41 @@ sequenceDiagram
     S->>PG: INSERT llm_usage (cost_microusd from catalog prices)
     Note over S,PG: Soft cap: calls that passed the check before the cap was reached still finish
 ```
+
+### 72. Audit trail
+
+Writers: the `app` services of `workspace`, `document`, `mcpaccess` and `agent` build the job
+with `api/internal/auditlog` `NewJob`; the repository enqueues it in the change's transaction.
+Reader and handler: `api/internal/audit` ([ADR 0015](../adr/0015-audit-trail.md)).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Admin's browser
+    participant Ctx as Changing context (e.g. workspace)
+    participant PG as Postgres
+    participant W as Outbox worker
+    participant A as audit app.Service
+
+    B->>Ctx: PATCH .../members/{user} {"role": "client"}
+    Ctx->>Ctx: check the caller may do it (else 403 or 404, nothing recorded)
+    Ctx->>Ctx: auditlog.NewJob(event id, actor, member.role_changed, target, details)
+    Ctx->>PG: BEGIN
+    Ctx->>PG: UPDATE memberships ...
+    Ctx->>PG: INSERT outbox_jobs (kind audit.record, payload event)
+    Ctx->>PG: COMMIT (both or neither)
+    Ctx-->>B: 204
+    W->>PG: claim the audit.record job (lease)
+    W->>A: Record(payload)
+    A->>PG: INSERT audit_events ... ON CONFLICT (id) DO NOTHING
+    W->>PG: DELETE the job
+    alt the insert fails
+        W->>PG: retry with backoff, dead after 10 attempts (alert)
+    end
+    B->>A: GET .../audit-events?limit=50&cursor=...
+    A->>PG: caller's role (admin only, else 403, outsider 404)
+    A->>PG: SELECT ... WHERE (occurred_at, id) < cursor ORDER BY occurred_at DESC, id DESC LIMIT 51
+    A-->>B: 200 {events, next_cursor (null on the last page)}
+    Note over PG: A trigger refuses UPDATE on audit_events
+```
+
