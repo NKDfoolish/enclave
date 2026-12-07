@@ -19,6 +19,7 @@ from rag.domain.answer import (
 )
 from rag.domain.documents import GatewayError
 from rag.domain.safety import SUPPORTED, UNCHECKED, UNSUPPORTED, QuestionBlockedError
+from rag.domain.sparse import query_vector
 
 WORKSPACE = "ws-1"
 ALL = ["internal", "client_common"]
@@ -53,13 +54,18 @@ class FakeChat:
 
 
 class FakeSearch:
-    def __init__(self, hits: list[Passage]):
-        self.hits = hits
-        self.filters: tuple | None = None
+    """The vector store: drops hits under min_score, like its dense similarity threshold."""
 
-    def search(self, vector, workspace_id, visibilities, limit):
+    def __init__(self, hits: list[Passage], min_score: float = 0.5):
+        self.hits = hits
+        self.min_score = min_score
+        self.filters: tuple | None = None
+        self.sparse = None
+
+    def search(self, vector, sparse, workspace_id, visibilities, limit):
         self.filters = (workspace_id, list(visibilities), limit)
-        return self.hits[:limit]
+        self.sparse = sparse
+        return [hit for hit in self.hits if hit.score >= self.min_score][:limit]
 
 
 class FakeAccess:
@@ -72,11 +78,11 @@ class FakeAccess:
         return {d: self.titles[d] for d in document_ids if d in self.titles}
 
 
-def answerer(hits, titles, chat=None, top_k=3, min_score=0.5):
+def answerer(hits, titles, chat=None, top_k=3):
     chat = chat or FakeChat(["Refunds take 14 days [1]."])
     embedder = FakeEmbedder()
     search = FakeSearch(hits)
-    sut = Answerer(embedder, chat, search, FakeAccess(titles), top_k=top_k, min_score=min_score)
+    sut = Answerer(embedder, chat, search, FakeAccess(titles), top_k=top_k)
     return sut, chat, search, embedder
 
 
@@ -127,6 +133,14 @@ def test_low_scores_are_dropped_and_no_model_is_called_without_sources():
     ]
     assert chat.messages is None
     assert "Tài liệu" in events[1].text, "the refusal is in the question's language"
+
+
+def test_search_gets_the_question_terms_for_keyword_matching():
+    sut, _, search, _ = answerer([passage("doc-a", 0.8)], {"doc-a": "Support policy"})
+
+    list(sut.answer(question("Do Pro customers get free cleaning?")))
+
+    assert search.sparse == query_vector("Do Pro customers get free cleaning?")
 
 
 def test_only_top_k_sources_are_kept():
@@ -204,7 +218,6 @@ def guarded(probabilities, hits=None, chat=None):
         FakeSearch(hits),
         FakeAccess({"doc-a": "Support policy", "doc-b": "Other"}),
         top_k=3,
-        min_score=0.5,
         guard=guard,
     )
     return sut, guard, embedder
@@ -281,7 +294,6 @@ def cached_answerer(chat=None, guard=None):
         FakeSearch([passage("doc-a", 0.8)]),
         FakeAccess({"doc-a": "Support policy"}),
         top_k=3,
-        min_score=0.5,
         guard=guard,
         cache=cache,
         model="chat-fast",
@@ -329,7 +341,6 @@ def test_a_broken_cache_still_answers():
         FakeSearch([passage("doc-a", 0.8)]),
         FakeAccess({"doc-a": "Support policy"}),
         top_k=3,
-        min_score=0.5,
         cache=BrokenCache(),
     )
     assert list(sut.answer(question()))[-1] == AnswerDone([1])

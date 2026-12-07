@@ -21,6 +21,7 @@ from rag.domain.documents import (
     ParseError,
 )
 from rag.domain.injection import looks_like_injection
+from rag.domain.sparse import SparseVector, passage_vector
 
 log = logging.getLogger("rag.indexing")
 
@@ -63,13 +64,22 @@ class Embedder(Protocol):
 class ChunkIndex(Protocol):
     """Stores chunk vectors and their payload in the vector database."""
 
+    # The layout of what it writes; a document indexed with another layout is indexed again.
+    index_version: int
+
     def ensure_collection(self, dimension: int) -> None:
         """Create the collection for vectors of this dimension if it does not exist."""
 
     def replace_document(
-        self, document_id: str, workspace_id: str, visibility: str, chunks: list[Chunk], vectors
+        self,
+        document_id: str,
+        workspace_id: str,
+        visibility: str,
+        chunks: list[Chunk],
+        vectors: list[list[float]],
+        sparse_vectors: list[SparseVector],
     ) -> None:
-        """Replace all chunks of a document with the given chunks and vectors."""
+        """Replace all chunks of a document with the given chunks, embeddings and term weights."""
 
     def set_visibility(self, document_id: str, visibility: str) -> None:
         """Change the visibility stored with every chunk of a document."""
@@ -128,8 +138,9 @@ class Indexer:
             chunks = self._chunks(document)
             if not chunks:
                 return self._fail(document, "no text found (a scanned PDF needs OCR)")
+            texts = [embedding_text(document.title, chunk) for chunk in chunks]
             vectors = self._embedder.embed(
-                [embedding_text(document.title, chunk) for chunk in chunks],
+                texts,
                 input_type="passage",
                 workspace_id=document.workspace_id,
             )
@@ -145,7 +156,13 @@ class Indexer:
 
         self._index.ensure_collection(len(vectors[0]))
         self._index.replace_document(
-            document_id, document.workspace_id, document.visibility, chunks, vectors
+            document_id,
+            document.workspace_id,
+            document.visibility,
+            chunks,
+            vectors,
+            # Keywords come from the same text as the embedding: title and heading included.
+            [passage_vector(text) for text in texts],
         )
 
         # The document may have been deleted or unshared while it was being embedded. Writing
@@ -161,6 +178,7 @@ class Indexer:
             document_id,
             status="indexed",
             embedding_model=self._embedder.embedding_model,
+            index_version=self._index.index_version,
             content_sha256=document.sha256,
             indexed_title=document.title,
             chunk_count=len(chunks),
@@ -182,11 +200,12 @@ class Indexer:
             self._fail(document, error)
 
     def _is_current(self, state: IndexState | None, document: DocumentRecord) -> bool:
-        """Return True if the index already matches this content, title and model."""
+        """Return True if the index already matches this content, title, model and layout."""
         return (
             state is not None
             and state.status == "indexed"
             and state.embedding_model == self._embedder.embedding_model
+            and state.index_version == self._index.index_version
             and state.content_sha256 == document.sha256
             and state.indexed_title == document.title
         )
@@ -207,6 +226,7 @@ class Indexer:
             document.id,
             status="failed",
             embedding_model=self._embedder.embedding_model,
+            index_version=self._index.index_version,
             content_sha256=document.sha256,
             error=error[:500],
         )

@@ -22,5 +22,6 @@ A decision is never edited away: a new ADR supersedes it and both stay.
 | [0014](0014-workspace-budgets.md) | A monthly AI budget per workspace: over it the gateway keeps only free routes, or refuses with 402 `budget_exceeded`; a soft cap summed from `llm_usage` | accepted | 2026-12-06 |
 | [0015](0015-audit-trail.md) | An append-only `audit_events` table owned by an `audit` context; other contexts enqueue `audit.record` outbox jobs in the same transaction as each change; admins read it with keyset pagination | accepted | 2026-12-07 |
 | [0016](0016-login-throttling.md) | Failed logins counted in Redis per (account, client) — 5 per 15 min — and per client — 50 per 15 min; over the limit `429 too_many_attempts` with `Retry-After`, before the password is checked | accepted | 2026-12-07 |
+| [0017](0017-hybrid-search.md) | Hybrid search: a BM25 sparse vector per chunk next to the embedding, fused with RRF in Qdrant; a reranker was measured (Granite Guardian relevance) and not adopted | accepted | 2026-12-07 |
 
 New ADR: copy the shape of the latest one, take the next number, add a row here.

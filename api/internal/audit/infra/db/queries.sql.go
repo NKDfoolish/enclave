@@ -40,7 +40,7 @@ type EventsRow struct {
 }
 
 // Newest first; after_* is the last event of the previous page (keyset pagination). The first
-// page passes 'infinity' and the largest UUID.
+// page passes a time far in the future and the largest UUID.
 func (q *Queries) Events(ctx context.Context, arg EventsParams) ([]EventsRow, error) {
 	rows, err := q.db.Query(ctx, events,
 		arg.WorkspaceID,

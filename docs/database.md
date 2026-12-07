@@ -535,6 +535,7 @@ read by the Core API to show `index_status` (`LEFT JOIN` in the document queries
 | `embedding_model` | text | no | | Gateway alias that produced the vectors, e.g. `embed-local`. If the configured model differs, the document must be embedded again: vectors of two models cannot be compared. |
 | `content_sha256` | bytea | yes | | `documents.sha256` of the file that was indexed. |
 | `indexed_title` | text | yes | | Title embedded with the chunks (added in 00006). With the same file, model and title, a sync only refreshes the visibility payload. |
+| `index_version` | smallint | no | `1` | Layout of the points written (00014): 1 = one unnamed dense vector; 2 = named `dense` + `bm25` vectors in `chunks_{alias}_hybrid` (ADR 0017). A row with an older version is embedded again on its next sync (`make rag-reindex`). |
 | `chunk_count` | integer | no | `0` | Number of chunks written; used to delete leftover chunks when a new version is shorter. |
 | `error` | text | yes | | Why indexing failed, shown in the UI. |
 | `updated_at` | timestamptz | no | `now()` | |
@@ -617,10 +618,15 @@ key are linked.
 Written only by the RAG worker (flow 39), searched by the RAG server (flow 45). Code:
 `rag/src/rag/infra/vectors.py`.
 
-- **One collection per embedding model**: `chunks_{alias}`, e.g. `chunks_embed-local`. Vectors of
-  two models cannot be compared, so changing `RAG_EMBEDDING_MODEL` writes a new collection
-  (flow 41). The vector size is taken from the first batch (768 for `nomic-embed-text`); an
-  existing collection with another size is an error. Distance: cosine.
+- **One collection per embedding model and layout**: `chunks_{alias}_hybrid`, e.g.
+  `chunks_embed-local_hybrid`. Vectors of two models cannot be compared, so changing
+  `RAG_EMBEDDING_MODEL` writes a new collection (flow 41). Collections without the suffix are the
+  dense-only layout of `index_version` 1 and can be deleted after `make rag-reindex`.
+- **Two named vectors per point** ([ADR 0017](adr/0017-hybrid-search.md)): `dense`, the
+  embedding (size from the first batch, 768 for `nomic-embed-text`; cosine; an existing
+  collection with another size is an error), and `bm25`, a sparse vector of term id (CRC-32 of
+  the term) → BM25 term-frequency weight, with `modifier: idf` so Qdrant applies inverse document
+  frequency at query time.
 - **One point per chunk.** Point ID = `uuid5(namespace, "{document_id}:{chunk_index}")`, so
   re-indexing overwrites points instead of adding duplicates.
 

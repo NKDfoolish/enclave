@@ -45,7 +45,7 @@ def parse(content_type, data):
 
 
 def library(row=None, hits=(), titles=None, files=None):
-    retriever = Retriever(FakeEmbedder(), FakeSearch(list(hits)), FakeAccess(titles or {}), 0.5)
+    retriever = Retriever(FakeEmbedder(), FakeSearch(list(hits)), FakeAccess(titles or {}))
     return Library(retriever, FakeDocuments(row), files or FakeFiles(), parse)
 
 

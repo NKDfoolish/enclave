@@ -55,6 +55,8 @@ class FakeEmbedder:
 
 
 class FakeIndex:
+    index_version = 2
+
     def __init__(self):
         self.points: dict[str, dict] = {}
         self.log: list[str] = []
@@ -62,9 +64,10 @@ class FakeIndex:
     def ensure_collection(self, dimension):
         self.log.append(f"ensure {dimension}")
 
-    def replace_document(self, document_id, workspace_id, visibility, chunks, vectors):
+    def replace_document(self, document_id, workspace_id, visibility, chunks, vectors, sparse):
         self.log.append("replace")
         self.points[document_id] = {"visibility": visibility, "chunks": len(chunks)}
+        self.sparse = sparse
 
     def set_visibility(self, document_id, visibility):
         self.log.append(f"visibility {visibility}")
@@ -112,8 +115,19 @@ def test_missing_or_unready_document_is_removed_from_the_index(record):
     assert DOC not in index.points
 
 
+def test_each_chunk_is_stored_with_its_keyword_weights_and_the_index_version():
+    documents = FakeDocuments(document())
+    sut, index = indexer(documents)
+
+    sut.sync(DOC)
+
+    assert len(index.sparse) == index.points[DOC]["chunks"]
+    assert all(vector.indices for vector in index.sparse)
+    assert documents.saved[-1]["index_version"] == index.index_version
+
+
 def test_unchanged_document_only_gets_its_visibility_refreshed():
-    state = IndexState("indexed", "embed-test", DIGEST, "Policy")
+    state = IndexState("indexed", "embed-test", DIGEST, "Policy", 2)
     embedder = FakeEmbedder()
     sut, index = indexer(FakeDocuments(document(visibility="client_common"), state=state), embedder)
     index.points[DOC] = {"visibility": "internal", "chunks": 2}
@@ -126,10 +140,11 @@ def test_unchanged_document_only_gets_its_visibility_refreshed():
 @pytest.mark.parametrize(
     "state",
     [
-        IndexState("indexed", "embed-other", DIGEST, "Policy"),  # the embedding model changed
-        IndexState("indexed", "embed-test", b"v0", "Policy"),  # the file changed
-        IndexState("indexed", "embed-test", DIGEST, "Old title"),
-        IndexState("failed", "embed-test", DIGEST, "Policy"),  # the last attempt failed
+        IndexState("indexed", "embed-other", DIGEST, "Policy", 2),  # the embedding model changed
+        IndexState("indexed", "embed-test", b"v0", "Policy", 2),  # the file changed
+        IndexState("indexed", "embed-test", DIGEST, "Old title", 2),
+        IndexState("failed", "embed-test", DIGEST, "Policy", 2),  # the last attempt failed
+        IndexState("indexed", "embed-test", DIGEST, "Policy", 1),  # written before hybrid search
     ],
 )
 def test_stale_or_failed_index_is_rebuilt(state):

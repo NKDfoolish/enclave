@@ -122,7 +122,8 @@ message Passage {
   string section = 4;
   // The full passage text (a chunk of at most about 1,200 characters).
   string text = 5;
-  // Cosine similarity between the query and the passage, 0-1.
+  // Relevance; only the order is meaningful. Hybrid search (the default): the reciprocal rank
+  // fusion score, about 0.016-0.033. RAG_SEARCH_MODE=dense: the cosine similarity, 0-1.
   float score = 6;
 }
 

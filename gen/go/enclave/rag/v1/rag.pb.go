@@ -671,7 +671,8 @@ type Passage struct {
 	Section    string                 `protobuf:"bytes,4,opt,name=section,proto3" json:"section,omitempty"`
 	// The full passage text (a chunk of at most about 1,200 characters).
 	Text string `protobuf:"bytes,5,opt,name=text,proto3" json:"text,omitempty"`
-	// Cosine similarity between the query and the passage, 0-1.
+	// Relevance; only the order is meaningful. Hybrid search (the default): the reciprocal rank
+	// fusion score, about 0.016-0.033. RAG_SEARCH_MODE=dense: the cosine similarity, 0-1.
 	Score         float32 `protobuf:"fixed32,6,opt,name=score,proto3" json:"score,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

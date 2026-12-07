@@ -7,6 +7,8 @@ instead of on the first document or question.
 import os
 from dataclasses import dataclass
 
+from rag.infra.vectors import HYBRID, SEARCH_MODES
+
 
 class ConfigError(Exception):
     """Raised when the environment holds missing or invalid settings."""
@@ -33,9 +35,11 @@ class Config:
     chat_model: str
     # The safety model's alias ("guard-local"). Empty turns the question and answer checks off.
     guard_model: str
-    # How many passages the model sees, and the lowest similarity worth showing it.
+    # How many passages the model sees, and the lowest cosine similarity worth showing it.
     top_k: int
     min_score: float
+    # "hybrid" (embeddings and BM25 keywords, fused) or "dense" (embeddings only).
+    search_mode: str
     max_answer_tokens: int
     # How long a finished first-question answer is reused, in seconds; 0 turns the cache off.
     answer_cache_ttl_s: int
@@ -80,6 +84,7 @@ def load() -> Config:
         guard_model=os.environ.get("RAG_GUARD_MODEL", "guard-local"),
         top_k=number("RAG_TOP_K", "6", int),
         min_score=number("RAG_MIN_SCORE", "0.6", float),
+        search_mode=os.environ.get("RAG_SEARCH_MODE", HYBRID),
         max_answer_tokens=number("RAG_MAX_ANSWER_TOKENS", "4000", int),
         answer_cache_ttl_s=number("RAG_ANSWER_CACHE_TTL_S", "86400", int),
         objectstore_endpoint=required("OBJECTSTORE_ENDPOINT"),
@@ -94,6 +99,8 @@ def load() -> Config:
         errors.append("RAG_ANSWER_CACHE_TTL_S must not be negative")
     if not 0 <= config.min_score < 1:
         errors.append("RAG_MIN_SCORE must be between 0 and 1")
+    if config.search_mode not in SEARCH_MODES:
+        errors.append(f"RAG_SEARCH_MODE must be one of {', '.join(SEARCH_MODES)}")
     if errors:
         raise ConfigError("invalid config: " + "; ".join(errors))
     return config

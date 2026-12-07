@@ -30,6 +30,8 @@ class IndexState:
     embedding_model: str
     content_sha256: bytes | None
     indexed_title: str | None
+    # The vector layout it was written with (rag.infra.vectors.INDEX_VERSION).
+    index_version: int
 
 
 class ParseError(Exception):

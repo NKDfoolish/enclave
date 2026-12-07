@@ -7,6 +7,7 @@ inside it, pitfalls, and questions to test yourself.
 
 | Page | Technique | Used for |
 |---|---|---|
+| [hybrid-search.md](hybrid-search.md) | BM25 sparse vectors, IDF in Qdrant, reciprocal rank fusion, stop words, rerankers (measured, not adopted) | finding passages by meaning and by exact terms |
 | [caching.md](caching.md) | Exact-match caches keyed by every input, content addressing, partial batch hits, semantic and prefix caching compared | embeddings in the gateway, first-question answers in the RAG service |
 | [cost-control.md](cost-control.md) | Metering in integer micro-dollars, soft vs hard caps, degrading to free models, one error through four protocols | the monthly budget per workspace |
 | [guardrails.md](guardrails.md) | Safety classifiers (Granite Guardian), logprob thresholds, prompt injection, groundedness, PII redaction | refusing attacks, flagging poisoned documents, warning on unsupported answers, keeping personal data inside |

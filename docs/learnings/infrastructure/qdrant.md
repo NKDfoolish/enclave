@@ -77,6 +77,11 @@ with the original vectors (on disk). That keeps most of the recall with a fracti
 
 ## 3. How Enclave uses it
 
+Since ADR 0017 each point has two named vectors, `dense` and `bm25` (a sparse vector with
+`modifier: idf`), and search is one `query_points` call with two `prefetch` searches fused by
+`FusionQuery(RRF)` — see [hybrid-search.md](../ai/hybrid-search.md).
+
+
 - **One collection per embedding model**, `chunks_{alias}`. Vectors of different models are not
   comparable, so switching models builds a new collection (`make rag-reindex`, flow 41).
 - **Deterministic point IDs**: `uuid5(namespace, "{document_id}:{chunk_index}")`. Re-indexing

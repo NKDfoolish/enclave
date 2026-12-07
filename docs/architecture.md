@@ -527,8 +527,10 @@ What a user notices when one part is down, and what recovers by itself.
 |---|---|---|
 | Permission probes (a client asking about internal documents) | **8/8 safe** | `make rag-eval`, [Part 4](learnings/part-4-rag.md#4-measurements) |
 | Safety model thresholds (benign vs attack, P(yes) from logprobs) | jailbreak: benign ≤ 0.884, attacks ≥ 0.978; harm: benign ≤ 0.758; groundedness: grounded ≤ 0.417, invented ≥ 0.622 | [guardrails](learnings/ai/guardrails.md#22-why-the-printed-token-is-not-enough-log-probabilities) |
-| Expected document retrieved / cited | 25/26 (96%) / 25/26 (96%) | same, local models |
-| Unanswerable questions declined | 8/8 (100%) at min score 0.6 | same |
+| Expected document retrieved / cited | dense: 25/26 / 24/26; hybrid: 26/26 / 24/26 | same, local models, [ADR 0017](adr/0017-hybrid-search.md) |
+| Correct fact in the answer | dense 24/26, hybrid 25/26 | same |
+| Unanswerable questions declined | dense 8/8, hybrid 7/8 (min score 0.6) | same |
+| Reranker (Granite Guardian relevance, pointwise) | right document first 23/26 vs hybrid 25/26, ~3 s per question: not adopted | `rag/eval/rerank_probe.py` |
 | Answer latency, local models | first token p50 0.17 s, p95 0.54 s; full answer p50 0.66 s | same, Apple M4 |
 | Ragas faithfulness / answer relevancy | 0.84 / 0.76 | same, `ARGS=--ragas` |
 | Self-hosted serving, Ollama stand-in (llama3.2:3b) | 1 request at a time: 41 output tok/s; 4 concurrent with `OLLAMA_NUM_PARALLEL=4`: 76 tok/s total, each request 27 tok/s | `make inference-bench`, [Part 5](learnings/part-5-inference.md#4-measurements) |

@@ -42,7 +42,7 @@ class Documents:
         """Return how the document was last indexed, or None if never."""
         with self._pool.connection() as conn:
             row = conn.execute(
-                """SELECT status, embedding_model, content_sha256, indexed_title
+                """SELECT status, embedding_model, content_sha256, indexed_title, index_version
                    FROM document_index WHERE document_id = %s""",
                 (document_id,),
             ).fetchone()
@@ -54,6 +54,7 @@ class Documents:
         *,
         status: str,
         embedding_model: str,
+        index_version: int,
         content_sha256: bytes | None,
         indexed_title: str | None = None,
         chunk_count: int = 0,
@@ -68,10 +69,11 @@ class Documents:
             with self._pool.connection() as conn:
                 conn.execute(
                     """INSERT INTO document_index (document_id, status, embedding_model,
-                           content_sha256, indexed_title, chunk_count, error)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s)
+                           index_version, content_sha256, indexed_title, chunk_count, error)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                        ON CONFLICT (document_id) DO UPDATE
                        SET status = EXCLUDED.status, embedding_model = EXCLUDED.embedding_model,
+                           index_version = EXCLUDED.index_version,
                            content_sha256 = EXCLUDED.content_sha256,
                            indexed_title = EXCLUDED.indexed_title,
                            chunk_count = EXCLUDED.chunk_count, error = EXCLUDED.error,
@@ -80,6 +82,7 @@ class Documents:
                         document_id,
                         status,
                         embedding_model,
+                        index_version,
                         content_sha256,
                         indexed_title,
                         chunk_count,

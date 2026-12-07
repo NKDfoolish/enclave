@@ -43,12 +43,13 @@ from rag.domain.safety import (
     blocking_risk,
     support,
 )
+from rag.domain.sparse import SparseVector, query_vector
 
 log = logging.getLogger("rag.answering")
 # The OpenTelemetry API is a no-op until an entry point installs a provider.
 tracer = trace.get_tracer("rag.answering")
 
-# Search wider than top_k: some hits are dropped by the score threshold or the access check.
+# Search wider than top_k: some hits are dropped by the access check.
 SEARCH_FACTOR = 3
 MAX_QUESTION_CHARS = 4000
 MAX_HISTORY_TURNS = 10
@@ -92,12 +93,17 @@ class AnswerCache(Protocol):
 
 
 class PassageSearch(Protocol):
-    """Finds the passages closest to a query vector."""
+    """Finds the passages that best match a query's embedding and terms."""
 
     def search(
-        self, vector: list[float], workspace_id: str, visibilities: list[str], limit: int
+        self,
+        vector: list[float],
+        sparse: SparseVector,
+        workspace_id: str,
+        visibilities: list[str],
+        limit: int,
     ) -> list[Passage]:
-        """Return up to limit passages of the workspace with one of the visibilities."""
+        """Return up to limit relevant passages of the workspace with one of the visibilities."""
 
 
 class AccessCheck(Protocol):
@@ -120,17 +126,15 @@ class Found:
 class Retriever:
     """Finds passages for a query among the documents a caller may read right now.
 
-    Shared by answering and by the MCP search tool, so both apply the same filter: vector search
-    limited to the workspace and visibilities, a relevance threshold, then a Postgres re-check.
+    Shared by answering and by the MCP search tool, so both apply the same filter: search
+    limited to the workspace and visibilities (the store applies the relevance threshold), then
+    a Postgres re-check.
     """
 
-    def __init__(
-        self, embedder: Embedder, search: PassageSearch, access: AccessCheck, min_score: float
-    ):
+    def __init__(self, embedder: Embedder, search: PassageSearch, access: AccessCheck):
         self._embedder = embedder
         self._search = search
         self._access = access
-        self._min_score = min_score
 
     def passages(
         self,
@@ -149,12 +153,13 @@ class Retriever:
     def _passages(
         self, workspace_id: str, visibilities: list[str], query: str, limit: int, request_id: str
     ) -> list[Found]:
-        """Embed query, search, keep relevant hits and recheck access (see passages)."""
+        """Embed query, search by meaning and terms, recheck access (see passages)."""
         [vector] = self._embedder.embed(
             [query], input_type="query", workspace_id=workspace_id, request_id=request_id
         )
-        hits = self._search.search(vector, workspace_id, visibilities, limit * SEARCH_FACTOR)
-        relevant = [hit for hit in hits if hit.score >= self._min_score]
+        relevant = self._search.search(
+            vector, query_vector(query), workspace_id, visibilities, limit * SEARCH_FACTOR
+        )
         titles = self._access.visible_titles(
             workspace_id, sorted({hit.document_id for hit in relevant}), visibilities
         )
@@ -223,7 +228,6 @@ class Answerer:
         search: PassageSearch,
         access: AccessCheck,
         top_k: int,
-        min_score: float,
         guard: RiskScorer | None = None,
         cache: AnswerCache | None = None,
         model: str = "",
@@ -233,7 +237,7 @@ class Answerer:
         self._guard = guard
         self._cache = cache
         self._model = model
-        self._retriever = Retriever(embedder, search, access, min_score)
+        self._retriever = Retriever(embedder, search, access)
         self._top_k = top_k
 
     def answer(self, question: Question) -> Iterator[AnswerEvent]:

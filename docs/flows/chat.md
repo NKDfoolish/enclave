@@ -123,7 +123,8 @@ sequenceDiagram
 
 ### 45. Retrieval and access check
 
-`rag/src/rag/app/answering.py` (`Answerer.retrieve`), `infra/vectors.py`, `infra/postgres.py`.
+`rag/src/rag/app/answering.py` (`Answerer.retrieve`), `domain/sparse.py`, `infra/vectors.py`,
+`infra/postgres.py`. Hybrid search: [ADR 0017](../adr/0017-hybrid-search.md).
 
 ```mermaid
 sequenceDiagram
@@ -134,9 +135,12 @@ sequenceDiagram
     participant PG as Postgres
 
     RAG->>GW: embed (previous question + question), input_type query
-    RAG->>Q: query_points limit 18, filter workspace_id = ws AND visibility IN (visibilities)
-    Q-->>RAG: passages with cosine scores
-    RAG->>RAG: drop scores below RAG_MIN_SCORE (0.6 for embed-local)
+    RAG->>RAG: BM25 query terms (lowercased words minus stop words, weight 1 each)
+    RAG->>Q: query_points, filter workspace_id = ws AND visibility IN (visibilities) AND NOT flagged
+    Q->>Q: prefetch 18 by dense cosine, only scores >= RAG_MIN_SCORE (0.6)
+    Q->>Q: prefetch 18 by bm25 (IDF x term weight), passages sharing a term
+    Q->>Q: fuse the two rankings with RRF: sum of 1 / (60 + rank), keep 18
+    Q-->>RAG: passages, best first (RAG_SEARCH_MODE=dense: the dense prefetch alone)
     RAG->>PG: SELECT id, title FROM documents WHERE workspace_id = ws AND id = ANY(found)<br/>AND status = 'ready' AND visibility = ANY(visibilities)
     RAG->>RAG: drop passages whose document is not returned (unshared or deleted moments ago,<br/>Qdrant not yet updated), keep the top 6, number them 1..n
     Note over RAG,PG: Postgres is the authority. The vector store filter only narrows the search.
