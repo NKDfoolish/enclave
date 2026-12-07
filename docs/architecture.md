@@ -501,7 +501,10 @@ Three signals, joined by the trace ID ([ADR 0011](adr/0011-observability.md), fl
   gateway, 9103 MCP, 9104 RAG, 9105 worker, 9106 agent): RED metrics per route, model calls,
   tokens, cost and time to first token, answers by outcome, queue depth (outbox, ingestion
   stream, dead letters), agent runs and steps. Labels never contain workspaces, users or
-  content. Alert rules in `observability/alerts.yaml`; dashboard in Grafana.
+  content. Alert rules in `observability/alerts.yaml`; dashboard in Grafana, with rows for
+  services, answers, models, background work, the agent, and safety / caches / cost control
+  (questions blocked, groundedness, cache hit ratios, over-budget requests, PII redactions,
+  failed and throttled logins, injection-flagged chunks).
 - **Logs.** JSON in Go (`log/slog`), text in Python, both with `trace_id`. The request ID
   still travels too and is stored in `llm_usage.request_id`, where per-call usage and cost per
   workspace remain queryable with SQL.

@@ -894,6 +894,257 @@
           "legendFormat": "{{step}}"
         }
       ]
+    },
+    {
+      "type": "row",
+      "title": "Safety, caches and cost control",
+      "id": 27,
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 61,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Safety checks on questions and answers",
+      "id": 28,
+      "description": "Questions refused by the safety model (jailbreak or harm) and answers by groundedness verdict. Unsupported answers are shown with a warning; a rising share means retrieval or the model got worse. ADR 0012.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 62,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(rag_answers_total{outcome=\"blocked\"}[5m])) * 60",
+          "legendFormat": "questions blocked / min"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (support) (rate(rag_answer_support_total[5m])) * 60",
+          "legendFormat": "answers {{support}} / min"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Cache hit ratio",
+      "id": 29,
+      "description": "Share of embedding inputs answered from the gateway's Redis cache, and of first-question answers replayed from the RAG answer cache. ADR 0013 and learnings/ai/caching.md.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 62,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(gateway_embedding_cache_inputs_total{result=\"hit\"}[15m])) / sum(rate(gateway_embedding_cache_inputs_total[15m]))",
+          "legendFormat": "embeddings"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(rag_answer_cache_total{result=\"hit\"}[15m])) / sum(rate(rag_answer_cache_total[15m]))",
+          "legendFormat": "answers"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Requests over the monthly budget",
+      "id": 30,
+      "description": "Requests from workspaces past their AI budget: free_only were kept to free routes, refused had none (402 budget_exceeded). ADR 0014.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 62,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (kind, outcome) (rate(gateway_over_budget_requests_total[5m])) * 60",
+          "legendFormat": "{{kind}} {{outcome}} / min"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Personal data redacted before external providers",
+      "id": 31,
+      "description": "Identifiers (e-mail, phone, card and ID numbers) replaced with placeholders before content left for an external provider, by request kind.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 70,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (kind) (rate(gateway_pii_redactions_total[5m])) * 60",
+          "legendFormat": "{{kind}} / min"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Failed and throttled logins",
+      "id": 32,
+      "description": "401 = wrong password or unknown address; 429 = refused by the failed-login limits (5 per address and client, 50 per client, per 15 minutes; ADR 0016). A burst of 401 followed by 429 is password guessing being stopped.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 70,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (code) (rate(http_server_requests_total{route=\"POST /v1/auth/login\", code=~\"401|429\"}[5m])) * 60",
+          "legendFormat": "{{code}} / min"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Document chunks kept out of search (prompt injection)",
+      "id": 33,
+      "description": "Chunks that address an AI reader with instructions: indexed for counting, never searched. Any increase means someone uploaded a document that tries to steer the model.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 70,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(rag_suspected_injection_chunks_total[1h]))",
+          "legendFormat": "flagged chunks / hour"
+        }
+      ]
     }
   ]
 }

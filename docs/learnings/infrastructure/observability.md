@@ -127,6 +127,12 @@ makes data sources and dashboards code.
 - Python: `rag/src/rag/infra/telemetry.py` and `agent/src/agent/infra/telemetry.py`; the gRPC
   server interceptor; `retrieve`/`generate` spans; worker spans from the stream's
   `traceparent`; agent run and step spans.
+- Dashboard rows (`observability/grafana/dashboards/enclave-overview.json`): services (RED),
+  questions and answers, models, background work, agent, and safety / caches / cost control.
+  The last row answers "are the protections doing anything?": a cache hit ratio is
+  `rate(hits) / rate(all)` over 15 minutes (a ratio of rates, never of raw counters, which
+  reset on restart); failed logins need no new metric, they are
+  `http_server_requests_total{route="POST /v1/auth/login", code=~"401|429"}`.
 - Stack: [`observability/`](../../../observability) (collector, Prometheus, alerts, Grafana
   provisioning), started by `make observability`.
 - Data: `outbox_jobs.trace_parent`, the `traceparent` field of `rag:ingest` entries
