@@ -84,21 +84,22 @@ sequenceDiagram
     W->>PG: SELECT document (status, visibility, title, sha256, workspace) + dòng document_index của nó
     alt không tồn tại hoặc chưa ready
         W->>Q: xóa toàn bộ point của tài liệu
-    else đã được index trước đó với cùng file, title và embedding model
+    else đã được index trước đó với cùng file, title, embedding model và index version
         W->>Q: cập nhật lại visibility trên các point (chỉ thay đổi quyền chia sẻ)
     else cần index lại
         W->>S: GET file
         W->>W: parse (các trang PDF, các heading DOCX/Markdown) → section → chunk ≤ 1200 ký tự, 200 overlap
         W->>GW: POST /v1/embeddings (theo batch 32, input_type passage, theo workspace của tài liệu)
         GW-->>W: các vector (Ollama nomic-embed-text, thêm prefix "search_document: ")
-        W->>Q: tạo collection chunks_embed-local nếu chưa có, upsert các point (id = uuid5(document, chunk)),<br/>xóa các chunk vượt quá số lượng mới
+        W->>W: tính trọng số từ khóa BM25 của cùng các đoạn text đó (sparse vector, không cần model)
+        W->>Q: tạo collection chunks_embed-local_hybrid nếu chưa có (dense + bm25 có IDF),<br/>upsert các point (id = uuid5(document, chunk)), xóa các chunk vượt quá số lượng mới
         W->>PG: SELECT lại tài liệu lần nữa
         alt bị xóa hoặc không còn ready trong lúc đang xử lý
             W->>Q: xóa các point (một lượt chạy cũ không bao giờ làm "sống lại" tài liệu đã xóa)
         else visibility thay đổi trong lúc đang xử lý
             W->>Q: cập nhật lại visibility
         end
-        W->>PG: UPSERT document_index (indexed, model, sha256, title, số lượng chunk)
+        W->>PG: UPSERT document_index (indexed, model, index version, sha256, title, số lượng chunk)
     end
     W->>R: XACK + XDEL entry (trong một lệnh MULTI)
     W->>PG: giải phóng lock (khi kết thúc transaction)
@@ -136,7 +137,7 @@ sequenceDiagram
 
 ### 41. Re-index toàn bộ tài liệu
 
-`rag/src/rag/reindex.py`, chạy bằng lệnh `make rag-reindex` sau khi thay đổi `RAG_EMBEDDING_MODEL`. Script này chỉ đẩy message vào hàng đợi; worker sẽ tự quyết định cần làm gì với từng tài liệu (luồng 39).
+`rag/src/rag/reindex.py`, chạy bằng lệnh `make rag-reindex` sau khi thay đổi `RAG_EMBEDDING_MODEL` hoặc bố cục index (`INDEX_VERSION`, ví dụ hybrid search, ADR 0017). Script này chỉ đẩy message vào hàng đợi; worker sẽ tự quyết định cần làm gì với từng tài liệu (luồng 39).
 
 ```mermaid
 sequenceDiagram
@@ -154,8 +155,8 @@ sequenceDiagram
     end
     RI-->>Op: "queued N documents"
     W->>R: các message lần lượt đến (luồng 39)
-    alt embedding_model đã lưu khác với model đang cấu hình
-        W->>W: tạo embedding lại vào collection mới chunks_<model>
+    alt embedding_model hoặc index_version đã lưu khác với cấu hình hiện tại
+        W->>W: tạo embedding lại vào collection mới chunks_<model>_hybrid
     else trùng cả model và file
         W->>W: chỉ làm mới payload visibility — không tạo embedding lại
     end

@@ -206,7 +206,7 @@ sequenceDiagram
 
 ### 18. Xem và thay đổi cài đặt AI
 
-`api/internal/workspace/{domain,app,infra,transport}/ai.go`. Core API sở hữu cấu hình này; gateway đọc nó trên mỗi lời gọi, nên mọi thay đổi sẽ áp dụng ngay ở lần gọi model kế tiếp (luồng 29).
+`api/internal/workspace/{domain,app,infra,transport}/ai.go`. Core API sở hữu cấu hình này; gateway đọc nó trên mỗi lời gọi, nên mọi thay đổi sẽ áp dụng ngay ở lần gọi model kế tiếp (luồng 29). Cùng dòng dữ liệu đó lưu `mcp_clients_allowed` (Phần 6), trường mà bounded context `mcpaccess` đọc trên mỗi lời gọi MCP (luồng 52–55).
 
 ```mermaid
 sequenceDiagram
@@ -218,9 +218,10 @@ sequenceDiagram
 
     B->>API: GET /v1/workspaces/{ws}/ai-settings
     API->>PG: vai trò của người gọi — admin hoặc staff (client 403, người ngoài 404)
-    API->>PG: SELECT external_providers, updated_at FROM workspace_ai_settings
-    API-->>B: 200 {external_providers ([] khi chưa có dòng), available_external_providers, updated_at}
-    B->>API: PUT /v1/workspaces/{ws}/ai-settings {"external_providers": ["nvidia"]}
+    API->>PG: SELECT sum(cost_microusd) FROM llm_usage kể từ ngày mùng 1 đầu tháng (UTC)
+    API->>PG: SELECT external_providers, mcp_clients_allowed, redact_pii, monthly_budget_microusd, updated_at FROM workspace_ai_settings
+    API-->>B: 200 {external_providers ([] khi chưa có dòng), mcp_clients_allowed (false khi chưa có dòng),<br/>redact_pii (true khi chưa có dòng), monthly_budget_microusd (null = không giới hạn),<br/>spent_this_month_microusd, available_external_providers, updated_at}
+    B->>API: PUT /v1/workspaces/{ws}/ai-settings {"external_providers": ["nvidia"], "mcp_clients_allowed"?: true, "redact_pii"?: false, "monthly_budget_microusd"?: 5000000 hoặc null}
     API->>PG: vai trò của người gọi
     alt không phải thành viên
         API-->>B: 404
@@ -228,7 +229,9 @@ sequenceDiagram
         API-->>B: 403
     end
     API->>API: mọi tên có phải external provider hợp lệ không? sắp xếp, loại trùng — nếu sai trả 400
-    API->>PG: INSERT ... ON CONFLICT (workspace_id) DO UPDATE external_providers, updated_by, updated_at
-    API-->>B: 200 {external_providers, available_external_providers, updated_at}
-    Note over GW,PG: Lần gọi model kế tiếp của workspace này: gateway đọc danh sách mới, nên các route nvidia dùng được ngay (hoặc sau khi gỡ bỏ sẽ bị bỏ qua ngay lập tức).
+    API->>API: budget là số nguyên từ 0 đến 10^12, hoặc null — nếu sai trả 400
+    API->>PG: đọc cài đặt hiện tại và mức chi tiêu (các trường request bỏ qua sẽ được giữ nguyên)
+    API->>PG: INSERT ... ON CONFLICT (workspace_id) DO UPDATE external_providers, mcp_clients_allowed, redact_pii, monthly_budget_microusd, updated_by, updated_at
+    API-->>B: 200 {external_providers, mcp_clients_allowed, redact_pii, monthly_budget_microusd, spent_this_month_microusd, available_external_providers, updated_at}
+    Note over GW,PG: Lần gọi model kế tiếp của workspace này: gateway đọc danh sách mới, nên các route nvidia dùng được ngay (hoặc sau khi gỡ bỏ sẽ bị bỏ qua ngay lập tức), và ngân sách được áp dụng (luồng 71). Lần gọi MCP kế tiếp: token chỉ hoạt động khi mcp_clients_allowed là true.
 ```

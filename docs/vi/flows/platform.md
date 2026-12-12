@@ -7,6 +7,7 @@ Danh mục tất cả các luồng: [README.md](README.md). Cấu trúc mã ngu�
 - [2. Request pipeline](#2-request-pipeline)
 - [3. Web UI và các route không xác định](#3-web-ui-và-các-route-không-xác-định)
 - [4. Health check và RAG ping](#4-health-check-và-rag-ping)
+- [76. HTTPS qua Caddy](#76-https-qua-caddy)
 
 ---
 
@@ -42,7 +43,7 @@ sequenceDiagram
 
 ### 2. Request pipeline
 
-`api/cmd/api/routes.go` (`routes`), `internal/platform/httpserver/middleware.go`. Mọi request đều đi qua cùng một chuỗi ba middleware trước khi định tuyến. Gateway (`gateway/cmd/gateway/routes.go`) cũng sử dụng đúng chuỗi này.
+`api/cmd/api/routes.go` (`routes`), `internal/platform/httpserver/middleware.go`. Mọi request đều đi qua cùng một chuỗi ba middleware trước khi định tuyến. Core API đặt `TrustedProxies` ở phía trước chúng, middleware này chỉ kích hoạt khi chạy sau một proxy đã cấu hình (luồng 76). Gateway (`gateway/cmd/gateway/routes.go`) cũng sử dụng đúng chuỗi này.
 
 ```mermaid
 sequenceDiagram
@@ -121,5 +122,36 @@ sequenceDiagram
         RAG--xAPI: Unavailable / DeadlineExceeded
         API->>API: ghi log lỗi thực tế kèm request_id
         API-->>C: 502 {"error": {"code": "rag_unavailable"}}
+    end
+```
+
+### 76. HTTPS qua Caddy
+
+`https/Caddyfile`, `internal/platform/httpserver/proxy.go` (`TrustedProxies`),
+[ADR 0018](../adr/0018-local-https.md). Khởi chạy bằng `make https`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser
+    participant C as Caddy (:8443, :9443)
+    participant API as Core API (:8080)
+    participant S as Object storage (:9000)
+
+    Note over C: Lần khởi chạy đầu tiên: tạo local root CA, cấp chứng chỉ cho localhost
+    B->>C: TLS handshake cho localhost:8443
+    C-->>B: chứng chỉ được ký bởi local root của Caddy (được tin cậy sau make https-trust)
+    B->>C: POST /v1/auth/login
+    C->>API: cùng request đó + X-Forwarded-For: địa chỉ browser (như Caddy thấy)
+    API->>API: TrustedProxies: peer 127.0.0.1 nằm trong API_TRUSTED_PROXIES,<br/>nên RemoteAddr = mục X-Forwarded-For ngoài cùng bên phải chưa được tin cậy
+    API->>API: giới hạn đăng nhập tính theo client đó (luồng 6)
+    API-->>C: 200 + Set-Cookie ... Secure (API_SECURE_COOKIES=true)
+    C-->>B: phản hồi
+    B->>C: PUT https://localhost:9443/bucket/key?X-Amz-Signature=... (presigned)
+    C->>S: cùng request đó, giữ nguyên Host: localhost:9443
+    S->>S: kiểm tra chữ ký trên method, path, query và Host
+    S-->>B: 200 (qua Caddy)
+    alt một client gửi X-Forwarded-For trực tiếp tới :8080
+        API->>API: peer không nằm trong danh sách tin cậy, header bị bỏ qua
     end
 ```

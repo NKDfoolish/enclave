@@ -16,7 +16,7 @@ Gateway là một Go service tách biệt (`gateway/`) cung cấp API theo đị
 
 ### 28. Khởi động Gateway
 
-`gateway/cmd/gateway/main.go`, `gateway/internal/config`. File catalog định nghĩa tên các provider và alias; provider nào không được cấu hình API key sẽ bị vô hiệu hóa và các route của nó sẽ bị bỏ qua. Route và middleware: `gateway/cmd/gateway/routes.go` (cùng chuỗi middleware như luồng 2, `/healthz`, trả về JSON 404 cho các route còn lại).
+`gateway/cmd/gateway/main.go`, `gateway/internal/config`. File catalog định nghĩa tên các provider và alias; provider nào không được cấu hình API key sẽ bị vô hiệu hóa và các route của nó sẽ bị bỏ qua. Provider có `base_url_env` (các server tự triển khai `vllm-chat` và `vllm-embed`, luồng 48) sẽ lấy địa chỉ từ biến môi trường đó khi được đặt, nhờ vậy một file catalog duy nhất dùng được cho cả laptop, máy chủ GPU và AWS. Route và middleware: `gateway/cmd/gateway/routes.go` (cùng chuỗi middleware như luồng 2, `/healthz`, trả về JSON 404 cho các route còn lại).
 
 ```mermaid
 sequenceDiagram
@@ -35,7 +35,8 @@ sequenceDiagram
     loop từng provider trong catalog
         alt api_key_env có khai báo nhưng giá trị rỗng
             Main->>Main: log "provider disabled", bỏ qua provider này
-        else kind openai (Ollama, NVIDIA, OpenAI)
+        else kind openai (Ollama, vLLM, NVIDIA, OpenAI)
+            Main->>Main: base URL = env[base_url_env] nếu có đặt, ngược lại dùng base_url
             Main->>Main: openai adapter: chat + embeddings
         else kind anthropic
             Main->>Main: anthropic adapter (SDK chính thức, tắt env defaults, 0 retry): chỉ chat
@@ -109,9 +110,11 @@ sequenceDiagram
     alt mọi route đều thất bại, dính rate limit, hoặc vi phạm policy
         T-->>C: trả JSON error kèm status code tương ứng (502, 429, 403...) — chưa có dữ liệu nào được gửi đi
     else
-        T-->>C: 200 {choices: [{message, finish_reason}], usage} + các header X-Enclave-Provider
+        T-->>C: 200 {choices: [{message, finish_reason}], usage} + các header X-Enclave-Provider<br/>+ X-Enclave-Cost-Microusd (giá route x usage)
     end
 ```
+
+`X-Enclave-Cost-Microusd` là chi phí của lời gọi tính bằng phần triệu USD (0 đối với local model), chính là giá trị được ghi vào `llm_usage.cost_microusd`. Agent (Phần 7) cộng giá trị này vào ngân sách của một task; phản hồi dạng stream không thể mang header này vì header được gửi đi trước khi biết mức usage.
 
 ### 31. Fallback trước khi có output
 

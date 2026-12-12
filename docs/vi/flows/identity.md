@@ -42,31 +42,43 @@ sequenceDiagram
 
 ### 6. Đăng nhập
 
-`identity/app/service.go` (`Login`), `identity/app/tokens.go`.
+`identity/app/service.go` (`Login`), `identity/app/tokens.go`, `identity/infra/throttle.go`
+(giới hạn số lần đăng nhập thất bại, [ADR 0016](../adr/0016-login-throttling.md)).
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant B as Browser
     participant API as Core API
+    participant R as Redis
     participant PG as Postgres
 
     B->>API: POST /v1/auth/login {email, password}
+    API->>API: client = địa chỉ TCP peer (không tin cậy X-Forwarded-For)
+    API->>R: GET + PTTL auth:login-failures:account:{sha256(email, client)} và :client:{client}
+    alt số lần thất bại của account >= 5 hoặc của client >= 50
+        API-->>B: 429 too_many_attempts, Retry-After = số giây còn lại, "try again in N minutes"
+        Note over API: Không kiểm tra mật khẩu, kể cả khi mật khẩu đúng
+    end
     API->>PG: SELECT user theo email
     alt email không tồn tại
         API->>API: đối chiếu với dummy hash — thời gian xử lý giống hệt tài khoản thật
+        API->>R: INCR cả hai bộ đếm, EXPIRE NX 15 phút
         API-->>B: 401 invalid_credentials
     else email có tồn tại
         API->>API: kiểm tra argon2id (so sánh constant-time)
         alt sai mật khẩu
+            API->>R: INCR cả hai bộ đếm, EXPIRE NX 15 phút
             API-->>B: 401 invalid_credentials (phản hồi giống hệt trường hợp email không tồn tại)
         else đúng mật khẩu
+            API->>R: DEL bộ đếm của account (giữ nguyên bộ đếm của client)
             API->>API: tạo login family mới fid
             API->>API: ký access JWT (15 phút) và refresh JWT (7 ngày) bằng Ed25519
             API-->>B: 200 user + Set-Cookie enclave_access (Path=/) + enclave_refresh (Path=/v1/auth)
         end
     end
     Note over B,API: Cả hai cookie đều bật HttpOnly và SameSite=Lax. Không ghi dòng nào vào database: trạng thái đăng nhập nằm hoàn toàn trong token đã ký.
+    Note over API,R: Redis gặp sự cố: đăng nhập thất bại với 500 (fail closed)
 ```
 
 ### 7. Khôi phục phiên khi tải trang

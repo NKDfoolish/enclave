@@ -10,6 +10,7 @@ Mọi thành viên đều có thể đặt câu hỏi. Tài liệu mà câu tr�
 - [45. Retrieval và kiểm tra quyền truy cập](#45-retrieval-và-kiểm-tra-quyền-truy-cập)
 - [46. Các câu trả lời trước đó sau khi mất quyền truy cập](#46-các-câu-trả-lời-trước-đó-sau-khi-mất-quyền-truy-cập)
 - [47. Đánh giá Q&A](#47-đánh-giá-qa)
+- [63. Rate limit truyền tới caller](#63-rate-limit-truyền-tới-caller)
 
 ---
 
@@ -77,9 +78,10 @@ sequenceDiagram
     API->>PG: lấy role của caller (không phải thành viên → 404), kiểm tra hội thoại thuộc về caller (sai thì 404)
     API->>API: cắt khoảng trắng thừa của câu hỏi, kiểm tra giới hạn độ dài (vi phạm trả 400 invalid_question)
     API->>PG: đọc các tin nhắn trước đó, sau đó kiểm tra caller hiện đọc được tài liệu nguồn nào (luồng 43)
-    API->>API: loại bỏ các câu trả lời bị ẩn, giữ lại tối đa 10 tin nhắn hiển thị gần nhất làm history
+    API->>API: loại bỏ các câu trả lời bị ẩn và các câu hỏi chưa được trả lời, giữ lại tối đa 10 tin nhắn gần nhất làm history
     API->>PG: INSERT câu hỏi, UPDATE updated_at của hội thoại (và cập nhật title từ câu hỏi đầu tiên)
     API->>RAG: gRPC Answer {workspace, các visibility ứng với role, question, history, request id}<br/>+ authorization: Bearer RAG service token
+    RAG->>GW: kiểm tra an toàn (safety check) cho câu hỏi (luồng 66), bị từ chối → 400 question_blocked
     RAG->>RAG: thực hiện retrieval (luồng 45)
     RAG-->>API: sources [{number, document, title, page, section, snippet}]
     API-->>B: 200 text/event-stream — event: sources
@@ -92,14 +94,15 @@ sequenceDiagram
             RAG-->>API: delta
             API-->>B: event: delta
         end
-        RAG-->>API: done {cited: [1, 3]}
+        RAG->>GW: kiểm tra độ bám sát nguồn (groundedness check) của câu trả lời so với các nguồn được trích dẫn (luồng 66)
+        RAG-->>API: done {cited: [1, 3], support}
     end
-    API->>PG: INSERT câu trả lời (citations = các nguồn được trích dẫn, grounded = có trích dẫn ít nhất 1 nguồn,<br/>source_document_ids = các nguồn mới + các tài liệu đứng sau history) — lưu ngay cả khi browser vừa ngắt kết nối
+    API->>PG: INSERT câu trả lời (citations = các nguồn được trích dẫn, grounded = có trích dẫn ít nhất 1 nguồn, support,<br/>source_document_ids = các nguồn mới + các tài liệu đứng sau history) — lưu ngay cả khi browser vừa ngắt kết nối
     API-->>B: event: done {message}
     alt RAG hoặc gateway lỗi trước khi stream bắt đầu
-        API-->>B: JSON error — 409 no_model_allowed (workspace không cho phép provider nào) hoặc 503 answer_unavailable
+        API-->>B: JSON error — 400 question_blocked (luồng 66), 409 no_model_allowed (workspace không cho phép<br/>provider nào), 429 rate_limited + Retry-After (luồng 63) hoặc 503 answer_unavailable
     else lỗi xảy ra sau khi đã gửi event
-        API-->>B: event: error {code} — chỉ có câu hỏi được lưu lại
+        API-->>B: event: error {code[, retry_after_s]} — chỉ có câu hỏi được lưu lại
     else browser đóng kết nối giữa chừng khi đang trả lời
         B--xAPI: ngắt kết nối
         API->>RAG: hủy gRPC call
@@ -110,7 +113,8 @@ sequenceDiagram
 
 ### 45. Retrieval và kiểm tra quyền truy cập
 
-`rag/src/rag/app/answering.py` (`Answerer.retrieve`), `infra/vectors.py`, `infra/postgres.py`.
+`rag/src/rag/app/answering.py` (`Answerer.retrieve`), `domain/sparse.py`, `infra/vectors.py`,
+`infra/postgres.py`. Tìm kiếm kết hợp (hybrid search): [ADR 0017](../adr/0017-hybrid-search.md).
 
 ```mermaid
 sequenceDiagram
@@ -121,9 +125,12 @@ sequenceDiagram
     participant PG as Postgres
 
     RAG->>GW: tạo embedding cho (câu hỏi trước + câu hỏi hiện tại), input_type query
-    RAG->>Q: query_points limit 18, lọc workspace_id = ws AND visibility IN (visibilities)
-    Q-->>RAG: các đoạn văn bản kèm cosine score
-    RAG->>RAG: loại bỏ các kết quả có score dưới RAG_MIN_SCORE (0.6 với embed-local)
+    RAG->>RAG: tạo các BM25 query term (các từ viết thường bỏ stop word, mỗi từ trọng số 1)
+    RAG->>Q: query_points, lọc workspace_id = ws AND visibility IN (visibilities) AND NOT flagged
+    Q->>Q: prefetch 18 theo dense cosine, chỉ lấy score >= RAG_MIN_SCORE (0.6)
+    Q->>Q: prefetch 18 theo bm25 (IDF x term weight), các đoạn có chung từ khóa
+    Q->>Q: hợp nhất hai bảng xếp hạng bằng RRF: tổng 1 / (60 + rank), giữ lại 18 kết quả
+    Q-->>RAG: các đoạn văn bản, tốt nhất trước (RAG_SEARCH_MODE=dense: chỉ dùng dense prefetch)
     RAG->>PG: SELECT id, title FROM documents WHERE workspace_id = ws AND id = ANY(found)<br/>AND status = 'ready' AND visibility = ANY(visibilities)
     RAG->>RAG: loại bỏ các đoạn có tài liệu không nằm trong kết quả trả về (vừa bị hủy chia sẻ hoặc xóa tức thì,<br/>Qdrant chưa kịp cập nhật), giữ lại top 6, đánh số 1..n
     Note over RAG,PG: Postgres là nguồn chân lý duy nhất. Bộ lọc của vector store chỉ giúp thu hẹp phạm vi tìm kiếm.
@@ -178,10 +185,56 @@ sequenceDiagram
     end
     loop từng câu hỏi, với đúng vai trò được chỉ định
         E->>API: tạo hội thoại mới, đặt câu hỏi (luồng 42, 44) — đo thời gian tới delta đầu tiên và tới done
+        opt 429 / event error rate_limited (các câu hỏi liên tiếp vượt rate limit, luồng 63)
+            E->>E: chờ giá trị lớn hơn giữa retry_after và 2, 5, 10, 20 giây, rồi hỏi lại (đếm vào asked_again)
+        end
         E->>E: chấm điểm retrieval, citation, độ chính xác, khả năng từ chối câu hỏi không thể trả lời,<br/>và quyền truy cập (client tuyệt đối không được thấy tài liệu hay thông tin internal)
     end
     opt --ragas
         E->>GW: Ragas chấm điểm answer relevancy và faithfulness bằng chat-judge (không stream, luồng 30) và embed-local (luồng 34)
     end
     E->>E: ghi file kết quả JSON, in bản tóm tắt
+```
+
+---
+
+### 63. Rate limit truyền tới caller
+
+`rag/src/rag/infra/gateway.py` (`RateLimitedError`), `rag/src/rag/transport/grpc_server.py`
+(`_abort_for_gateway`), `api/internal/ragclient` (`RetryDelay`), `api/internal/chat/infra`
+và `api/internal/mcpaccess/infra` (`classify`), tầng `transport` của cả hai bounded context,
+`web/static/app.js` (`showAnswerFailure`), `agent/src/agent/app/graph.py` (`RATE_LIMIT_RETRY`).
+Rate limit theo từng workspace của gateway (luồng 36) giữ nguyên thời gian chờ xuyên suốt tới
+caller thay vì biến thành lỗi "unavailable". Quyết định kiến trúc: [ADR 0010](../adr/0010-rate-limit-errors.md).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser / MCP server
+    participant API as Core API
+    participant RAG as RAG server
+    participant GW as LLM Gateway
+    participant A as Agent
+
+    B->>API: đặt câu hỏi (luồng 44) hoặc tìm kiếm MCP (luồng 53)
+    API->>RAG: gRPC Answer / Search
+    RAG->>GW: POST /v1/embeddings hoặc /v1/chat/completions
+    GW-->>RAG: 429 rate_limited + Retry-After: 4 (luồng 36)
+    RAG->>RAG: RateLimitedError(retry_after_s=4)
+    RAG-->>API: status RESOURCE_EXHAUSTED + google.rpc.RetryInfo{retry_delay: 4s}
+    API->>API: ragclient.RetryDelay → RateLimitedError{RetryAfter: 4s} (không ghi log dạng error)
+    alt chưa stream dữ liệu nào
+        API-->>B: 429 rate_limited + Retry-After: 4<br/>"… try again in 4 seconds"
+    else chat stream đã bắt đầu
+        API-->>B: event: error {code: rate_limited, retry_after_s: 4}
+    end
+    Note over B: Web UI: thông báo thay thế phần câu trả lời và câu hỏi được đưa lại vào ô nhập.<br/>MCP server: trả tool error kèm cùng thông báo đó cho model phía client.
+    opt caller là agent (qua MCP server, hoặc lệnh gọi gateway trực tiếp của chính nó)
+        A->>A: RateLimitedError: LangGraph RetryPolicy chạy lại bước đó sau ~2, 4, 8 giây
+        alt rate limit đã hết
+            A->>A: bước hoàn tất, phiên chạy tiếp tục
+        else vẫn bị giới hạn sau 4 lần thử
+            A->>A: phiên chạy bị tạm dừng (interrupted), có thể resume (luồng 60)
+        end
+    end
 ```

@@ -100,7 +100,7 @@ sequenceDiagram
 
 ### 21. Liệt kê tài liệu
 
-`document/app/service.go` (`List`), `document/app/cursor.go`, `document/infra/queries.sql` (`ListDocuments`).
+`document/app/service.go` (`ListDocuments`), `document/app/cursor.go`, `document/infra/queries.sql` (`ListDocuments`).
 
 ```mermaid
 sequenceDiagram
@@ -120,7 +120,7 @@ sequenceDiagram
 
 ### 22. Xem một tài liệu
 
-`document/app/service.go` (`Get`), `document/domain` (`IsVisibleTo`).
+`document/app/service.go` (`GetDocument`), `document/domain` (`IsVisibleTo`).
 
 ```mermaid
 sequenceDiagram
@@ -171,7 +171,7 @@ sequenceDiagram
 
 ### 24. Đổi tên, chia sẻ và hủy chia sẻ
 
-`document/app/service.go` (`Update`), `document/infra/postgres.go` (`UpdateDetails`). Một request `PATCH` có thể thay đổi tiêu đề (`title`), chế độ hiển thị (`visibility`), hoặc cả hai; các trường không gửi lên sẽ giữ nguyên giá trị cũ.
+`document/app/service.go` (`UpdateDocument`), `document/infra/postgres.go` (`UpdateDetails`). Một request `PATCH` có thể thay đổi tiêu đề (`title`), chế độ hiển thị (`visibility`), hoặc cả hai; các trường không gửi lên sẽ giữ nguyên giá trị cũ.
 
 ```mermaid
 sequenceDiagram
@@ -201,7 +201,7 @@ sequenceDiagram
 
 ### 25. Xóa tài liệu
 
-`document/app/service.go` (`Delete`), `document/infra/postgres.go` (`Delete`).
+`document/app/service.go` (`DeleteDocument`), `document/infra/postgres.go` (`DeleteDocument`).
 
 ```mermaid
 sequenceDiagram
