@@ -27,6 +27,10 @@
 
 * { box-sizing: border-box; }
 
+/* Author rules such as `form { display: flex }` beat the browser's own `[hidden]` rule, so
+   restate it: anything the script hides stays hidden whatever its display. */
+[hidden] { display: none !important; }
+
 body {
   margin: 0;
   font: 15px/1.5 system-ui, sans-serif;
@@ -45,12 +49,11 @@ header {
 
 header h1 { margin: 0; font-size: 20px; }
 #session-bar { display: flex; gap: 12px; align-items: center; color: var(--muted); }
-#session-bar[hidden] { display: none; }
 
 main { max-width: 860px; margin: 0 auto; padding: 24px 16px; }
 
 section { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 20px; }
-#auth-view:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 24px; }
+#auth-view { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 24px; }
 
 form { display: flex; flex-direction: column; gap: 10px; }
 form.inline { flex-direction: row; flex-wrap: wrap; align-items: flex-end; }
@@ -104,7 +107,15 @@ code { word-break: break-all; }
 .message.assistant { align-self: flex-start; }
 .citations { margin: 6px 0 0; padding-left: 20px; font-size: 13px; }
 .citations:empty { display: none; }
+.warning-text { margin: 6px 0 0; font-size: 13px; color: #8a5a00; }
 button.link { background: none; border: none; padding: 2px 0; color: inherit; text-align: left; cursor: pointer; }
 button.link.active { font-weight: 600; }
 label.grow { flex: 1; }
 @media (max-width: 640px) { .chat { grid-template-columns: 1fr; } .message { max-width: 100%; } }
+
+/* Agent tasks */
+textarea { font: inherit; padding: 8px; border: 1px solid var(--border); border-radius: 6px; resize: vertical; }
+.steps { margin: 0 0 12px; padding-left: 20px; font-size: 13px; }
+.prewrap { white-space: pre-wrap; }
+.error-text { color: var(--danger); }
+div.inline { display: flex; gap: 10px; flex-wrap: wrap; }

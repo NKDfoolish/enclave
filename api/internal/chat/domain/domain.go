@@ -8,6 +8,8 @@ package domain
 
 import (
 	"errors"
+	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -54,11 +56,32 @@ type Message struct {
 	Citations         []Citation
 	SourceDocumentIDs []uuid.UUID
 	// Grounded is true when the answer cites at least one source.
-	Grounded  bool
+	Grounded bool
+	// Support is a safety model's verdict on whether the cited sources back the answer:
+	// SupportSupported, SupportUnsupported, SupportUnchecked; empty for questions.
+	Support   string
 	CreatedAt time.Time
 	// Hidden is set when the reader can no longer read a document the answer cites. The
 	// answer may quote that document, so its text must not be shown or sent to the model.
 	Hidden bool
+}
+
+// Answer support verdicts, as the RAG service reports them.
+const (
+	SupportSupported   = "supported"
+	SupportUnsupported = "unsupported"
+	SupportUnchecked   = "unchecked"
+)
+
+// ParseSupport returns the verdict, or SupportUnchecked for anything unknown (an older RAG
+// service sends none).
+func ParseSupport(raw string) string {
+	switch raw {
+	case SupportSupported, SupportUnsupported:
+		return raw
+	default:
+		return SupportUnchecked
+	}
 }
 
 // HideUnreadable marks every answer that cites a document not in readable.
@@ -116,9 +139,39 @@ var (
 	// others cannot be probed.
 	ErrNotFound        = errors.New("conversation not found")
 	ErrInvalidQuestion = errors.New("question must be 1-4000 characters")
+	// ErrQuestionBlocked: the safety check took the question for a jailbreak attempt or a
+	// harmful request. Nothing was searched and no model answered.
+	ErrQuestionBlocked = errors.New("this question was refused by the safety check; rephrase it as a question about your documents")
 	// ErrAnswerUnavailable: the RAG service, the gateway or every model is unavailable.
 	ErrAnswerUnavailable = errors.New("answering is unavailable right now")
+	// ErrBudgetExceeded: the workspace used its monthly AI budget and the answering model has
+	// no free route.
+	ErrBudgetExceeded = errors.New("the workspace has used its monthly AI budget; an admin can raise it in the AI settings")
 	// ErrNoModelAllowed: the workspace's AI settings allow no provider for the configured
 	// model (e.g. only external models are configured and none is allowed).
 	ErrNoModelAllowed = errors.New("the workspace's AI settings allow no model for answering")
 )
+
+// RateLimitedError is returned when the workspace has used up its share of model calls for
+// now (the LLM Gateway's per-workspace limit). Asking again after RetryAfter may succeed.
+type RateLimitedError struct {
+	RetryAfter time.Duration
+}
+
+// Error says how long to wait, in whole seconds, in words safe to show to the member.
+func (e *RateLimitedError) Error() string {
+	return "this workspace is asking too many questions right now; try again in " + inSeconds(e.RetryAfter)
+}
+
+// RetrySeconds rounds a wait up to whole seconds, at least one, as Retry-After expects.
+func RetrySeconds(wait time.Duration) int {
+	return max(1, int(math.Ceil(wait.Seconds())))
+}
+
+// inSeconds words a wait as "1 second" or "N seconds", rounded up as RetrySeconds does.
+func inSeconds(wait time.Duration) string {
+	if seconds := RetrySeconds(wait); seconds != 1 {
+		return fmt.Sprintf("%d seconds", seconds)
+	}
+	return "1 second"
+}

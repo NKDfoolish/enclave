@@ -7,6 +7,22 @@
       "external": false
     },
     {
+      "name": "vllm-chat",
+      "kind": "openai",
+      "base_url": "http://localhost:8000/v1",
+      "base_url_env": "VLLM_CHAT_BASE_URL",
+      "api_key_env": "VLLM_API_KEY",
+      "external": false
+    },
+    {
+      "name": "vllm-embed",
+      "kind": "openai",
+      "base_url": "http://localhost:8001/v1",
+      "base_url_env": "VLLM_EMBED_BASE_URL",
+      "api_key_env": "VLLM_API_KEY",
+      "external": false
+    },
+    {
       "name": "nvidia",
       "kind": "openai",
       "base_url": "https://integrate.api.nvidia.com/v1",
@@ -49,6 +65,11 @@
       ]
     },
     {
+      "alias": "guard-local",
+      "kind": "chat",
+      "routes": [{ "provider": "ollama", "model": "granite3-guardian:2b" }]
+    },
+    {
       "alias": "embed-local",
       "kind": "embedding",
       "routes": [
@@ -63,6 +84,16 @@
       "alias": "embed-nvidia",
       "kind": "embedding",
       "routes": [{ "provider": "nvidia", "model": "nvidia/nemotron-3.5-embed-1b" }]
+    },
+    {
+      "alias": "chat-selfhosted",
+      "kind": "chat",
+      "routes": [{ "provider": "vllm-chat", "model": "enclave-chat" }]
+    },
+    {
+      "alias": "embed-selfhosted",
+      "kind": "embedding",
+      "routes": [{ "provider": "vllm-embed", "model": "enclave-embed" }]
     }
   ]
 }

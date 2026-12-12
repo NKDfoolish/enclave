@@ -6,22 +6,31 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"time"
 
 	"enclave/internal/platform/env"
+	"enclave/internal/platform/httpserver"
 	"enclave/internal/platform/objectstore"
 )
 
 type Config struct {
 	// HTTPAddr is where the public HTTP API listens, e.g. ":8080".
 	HTTPAddr string
+	// MetricsAddr serves Prometheus metrics on a listener of its own, e.g. "127.0.0.1:9101".
+	MetricsAddr string
 	// ShutdownTimeout bounds how long in-flight requests may finish after SIGTERM.
 	ShutdownTimeout time.Duration
 	// RAGAddr is the RAG service gRPC address, e.g. "localhost:50051".
 	RAGAddr         string
 	RAGServiceToken string
+	// AgentURL is the agent service's internal HTTP address (Part 7). Empty turns the agent off:
+	// tasks can be created but not started.
+	AgentURL string
+	// AgentServiceToken authenticates the Core API to the agent service; required with AgentURL.
+	AgentServiceToken string
 	// EnableDebugRoutes exposes /v1/debug/* endpoints. Keep false outside local development.
 	EnableDebugRoutes bool
 	// DatabaseURL is the Postgres connection string.
@@ -42,6 +51,9 @@ type Config struct {
 	ObjectStore objectstore.Config
 	// MaxDocumentBytes is the largest file a user may upload.
 	MaxDocumentBytes int64
+	// TrustedProxies are the reverse proxies (e.g. local Caddy) whose X-Forwarded-For header
+	// names the client; the failed-login limits count per client address. Empty: none.
+	TrustedProxies []netip.Prefix
 }
 
 // Load reads the environment, applies defaults and returns every problem found at once,
@@ -51,9 +63,12 @@ func Load() (Config, error) {
 
 	cfg := Config{
 		HTTPAddr:          r.String("API_HTTP_ADDR", ":8080"),
+		MetricsAddr:       r.String("API_METRICS_ADDR", "127.0.0.1:9101"),
 		ShutdownTimeout:   r.Duration("API_SHUTDOWN_TIMEOUT", 10*time.Second),
 		RAGServiceToken:   r.Required("RAG_SERVICE_TOKEN"),
 		RAGAddr:           r.String("RAG_GRPC_ADDR", "localhost:50051"),
+		AgentURL:          r.String("AGENT_URL", ""),
+		AgentServiceToken: r.String("AGENT_SERVICE_TOKEN", ""),
 		EnableDebugRoutes: r.Bool("API_ENABLE_DEBUG_ROUTES", false),
 		DatabaseURL:       r.Required("DATABASE_URL"),
 		RedisURL:          r.Required("REDIS_URL"),
@@ -71,12 +86,20 @@ func Load() (Config, error) {
 		},
 		MaxDocumentBytes: r.Int64("API_MAX_DOCUMENT_BYTES", 25<<20),
 	}
+	trusted, err := httpserver.ParseTrustedProxies(r.String("API_TRUSTED_PROXIES", ""))
+	if err != nil {
+		r.Fail(fmt.Errorf("API_TRUSTED_PROXIES: %w", err))
+	}
+	cfg.TrustedProxies = trusted
 
 	if cfg.ShutdownTimeout <= 0 {
 		r.Fail(errors.New("API_SHUTDOWN_TIMEOUT must be positive"))
 	}
 	if _, err := url.ParseRequestURI(cfg.ObjectStore.PublicEndpoint); cfg.ObjectStore.PublicEndpoint != "" && err != nil {
 		r.Fail(errors.New("OBJECTSTORE_PUBLIC_ENDPOINT must be an absolute URL"))
+	}
+	if cfg.AgentURL != "" && len(cfg.AgentServiceToken) < 16 {
+		r.Fail(errors.New("AGENT_SERVICE_TOKEN must be at least 16 characters when AGENT_URL is set"))
 	}
 	if cfg.MaxDocumentBytes <= 0 {
 		r.Fail(errors.New("API_MAX_DOCUMENT_BYTES must be positive"))

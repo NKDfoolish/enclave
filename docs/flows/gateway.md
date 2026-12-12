@@ -22,7 +22,9 @@ Decisions: [ADR 0004](../adr/0004-llm-gateway.md). Tables: [llm_usage](../databa
 ### 28. Gateway startup
 
 `gateway/cmd/gateway/main.go`, `gateway/internal/config`. The catalog file names providers and
-aliases; a provider whose API key is not set is disabled and its routes are skipped. Routes and
+aliases; a provider whose API key is not set is disabled and its routes are skipped. A provider
+with `base_url_env` (the self-hosted `vllm-chat` and `vllm-embed`, flow 48) takes its address
+from that variable when it is set, so one catalog serves the laptop, a GPU host and AWS. Routes and
 middleware: `gateway/cmd/gateway/routes.go` (same chain as flow 2, `/healthz`, JSON 404 for the rest).
 
 ```mermaid
@@ -42,7 +44,8 @@ sequenceDiagram
     loop each provider in the catalog
         alt api_key_env set but empty
             Main->>Main: log "provider disabled", skip it
-        else kind openai (Ollama, NVIDIA, OpenAI)
+        else kind openai (Ollama, vLLM, NVIDIA, OpenAI)
+            Main->>Main: base URL = env[base_url_env] if set, else base_url
             Main->>Main: openai adapter: chat + embeddings
         else kind anthropic
             Main->>Main: anthropic adapter (official SDK, env defaults off, 0 retries): chat only
@@ -119,9 +122,14 @@ sequenceDiagram
     alt every route failed, rate limited, policy
         T-->>C: JSON error with its status (502, 429, 403...) — nothing had been sent
     else
-        T-->>C: 200 {choices: [{message, finish_reason}], usage} + X-Enclave-Provider headers
+        T-->>C: 200 {choices: [{message, finish_reason}], usage} + X-Enclave-Provider headers<br/>+ X-Enclave-Cost-Microusd (route price x usage)
     end
 ```
+
+`X-Enclave-Cost-Microusd` is what the call cost in millionths of a US dollar (0 for local
+models), the same value written to `llm_usage.cost_microusd`. The agent (Part 7) adds it to a
+task's budget; a streamed response cannot carry it, because headers are sent before the usage is
+known.
 
 ### 31. Fallback before output
 

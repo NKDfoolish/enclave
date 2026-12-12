@@ -17,6 +17,7 @@ A conversation belongs to one user and is invisible to everyone else, admins inc
 - [45. Retrieval and access check](#45-retrieval-and-access-check)
 - [46. Earlier answers after access is lost](#46-earlier-answers-after-access-is-lost)
 - [47. Q&A evaluation](#47-qa-evaluation)
+- [63. A rate limit reaches the caller](#63-a-rate-limit-reaches-the-caller)
 
 ---
 
@@ -87,9 +88,10 @@ sequenceDiagram
     API->>PG: caller's role (non-member → 404), conversation owned by caller (else 404)
     API->>API: trim the question, length limit (else 400 invalid_question)
     API->>PG: earlier messages, then which source documents the caller can read now (flow 43)
-    API->>API: leave out hidden answers, keep the last 10 visible messages as history
+    API->>API: leave out hidden answers and unanswered questions, keep the last 10 as history
     API->>PG: INSERT question, UPDATE conversation updated_at (and title from the first question)
     API->>RAG: gRPC Answer {workspace, visibilities for the role, question, history, request id}<br/>+ authorization: Bearer RAG service token
+    RAG->>GW: safety check of the question (flow 66), refused → 400 question_blocked
     RAG->>RAG: retrieve (flow 45)
     RAG-->>API: sources [{number, document, title, page, section, snippet}]
     API-->>B: 200 text/event-stream — event: sources
@@ -102,14 +104,15 @@ sequenceDiagram
             RAG-->>API: delta
             API-->>B: event: delta
         end
-        RAG-->>API: done {cited: [1, 3]}
+        RAG->>GW: groundedness check of the answer against its cited sources (flow 66)
+        RAG-->>API: done {cited: [1, 3], support}
     end
-    API->>PG: INSERT answer (citations = cited sources, grounded = cites any,<br/>source_document_ids = sources + documents behind the history) — even if the browser just left
+    API->>PG: INSERT answer (citations = cited sources, grounded = cites any, support,<br/>source_document_ids = sources + documents behind the history) — even if the browser just left
     API-->>B: event: done {message}
     alt RAG or gateway fails before the stream started
-        API-->>B: JSON error — 409 no_model_allowed (workspace allows no provider) or 503 answer_unavailable
+        API-->>B: JSON error — 400 question_blocked (flow 66), 409 no_model_allowed (workspace allows<br/>no provider), 429 rate_limited + Retry-After (flow 63) or 503 answer_unavailable
     else fails after events were sent
-        API-->>B: event: error {code} — only the question is stored
+        API-->>B: event: error {code[, retry_after_s]} — only the question is stored
     else browser closes mid-answer
         B--xAPI: connection closed
         API->>RAG: cancel gRPC call
@@ -120,7 +123,8 @@ sequenceDiagram
 
 ### 45. Retrieval and access check
 
-`rag/src/rag/app/answering.py` (`Answerer.retrieve`), `infra/vectors.py`, `infra/postgres.py`.
+`rag/src/rag/app/answering.py` (`Answerer.retrieve`), `domain/sparse.py`, `infra/vectors.py`,
+`infra/postgres.py`. Hybrid search: [ADR 0017](../adr/0017-hybrid-search.md).
 
 ```mermaid
 sequenceDiagram
@@ -131,9 +135,12 @@ sequenceDiagram
     participant PG as Postgres
 
     RAG->>GW: embed (previous question + question), input_type query
-    RAG->>Q: query_points limit 18, filter workspace_id = ws AND visibility IN (visibilities)
-    Q-->>RAG: passages with cosine scores
-    RAG->>RAG: drop scores below RAG_MIN_SCORE (0.6 for embed-local)
+    RAG->>RAG: BM25 query terms (lowercased words minus stop words, weight 1 each)
+    RAG->>Q: query_points, filter workspace_id = ws AND visibility IN (visibilities) AND NOT flagged
+    Q->>Q: prefetch 18 by dense cosine, only scores >= RAG_MIN_SCORE (0.6)
+    Q->>Q: prefetch 18 by bm25 (IDF x term weight), passages sharing a term
+    Q->>Q: fuse the two rankings with RRF: sum of 1 / (60 + rank), keep 18
+    Q-->>RAG: passages, best first (RAG_SEARCH_MODE=dense: the dense prefetch alone)
     RAG->>PG: SELECT id, title FROM documents WHERE workspace_id = ws AND id = ANY(found)<br/>AND status = 'ready' AND visibility = ANY(visibilities)
     RAG->>RAG: drop passages whose document is not returned (unshared or deleted moments ago,<br/>Qdrant not yet updated), keep the top 6, number them 1..n
     Note over RAG,PG: Postgres is the authority. The vector store filter only narrows the search.
@@ -191,10 +198,56 @@ sequenceDiagram
     end
     loop each question, as the role it names
         E->>API: start a conversation, ask (flows 42, 44) — time to first delta and to done
+        opt 429 / event error rate_limited (back-to-back questions exceed the rate limit, flow 63)
+            E->>E: wait the longer of retry_after and 2, 5, 10, 20 s, then ask again (counted as asked_again)
+        end
         E->>E: score retrieval, citation, correctness, refusal on unanswerable,<br/>permission (a client must never see internal documents or facts)
     end
     opt --ragas
         E->>GW: Ragas scores answer relevancy and faithfulness with chat-judge (non-streamed, flow 30) and embed-local (flow 34)
     end
     E->>E: write results JSON, print the summary
+```
+
+---
+
+### 63. A rate limit reaches the caller
+
+`rag/src/rag/infra/gateway.py` (`RateLimitedError`), `rag/src/rag/transport/grpc_server.py`
+(`_abort_for_gateway`), `api/internal/ragclient` (`RetryDelay`), `api/internal/chat/infra`
+and `api/internal/mcpaccess/infra` (`classify`), both contexts' `transport`,
+`web/static/app.js` (`showAnswerFailure`), `agent/src/agent/app/graph.py` (`RATE_LIMIT_RETRY`).
+The gateway's per-workspace limit (flow 36) keeps its wait all the way to the caller instead
+of becoming "unavailable". Decision: [ADR 0010](../adr/0010-rate-limit-errors.md).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser / MCP server
+    participant API as Core API
+    participant RAG as RAG server
+    participant GW as LLM Gateway
+    participant A as Agent
+
+    B->>API: ask (flow 44) or MCP search (flow 53)
+    API->>RAG: gRPC Answer / Search
+    RAG->>GW: POST /v1/embeddings or /v1/chat/completions
+    GW-->>RAG: 429 rate_limited + Retry-After: 4 (flow 36)
+    RAG->>RAG: RateLimitedError(retry_after_s=4)
+    RAG-->>API: status RESOURCE_EXHAUSTED + google.rpc.RetryInfo{retry_delay: 4s}
+    API->>API: ragclient.RetryDelay → RateLimitedError{RetryAfter: 4s} (not logged as an error)
+    alt nothing streamed yet
+        API-->>B: 429 rate_limited + Retry-After: 4<br/>"… try again in 4 seconds"
+    else chat stream already started
+        API-->>B: event: error {code: rate_limited, retry_after_s: 4}
+    end
+    Note over B: Web UI: the message replaces the answer and the question goes back in the box.<br/>MCP server: a tool error with the same message, for the client's model.
+    opt the caller is the agent (through the MCP server, or its own gateway call)
+        A->>A: RateLimitedError: LangGraph RetryPolicy runs the step again after ~2, 4, 8 s
+        alt the limit cleared
+            A->>A: the step completes, the run goes on
+        else still limited after 4 attempts
+            A->>A: run interrupted, resumable (flow 60)
+        end
+    end
 ```

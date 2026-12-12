@@ -104,7 +104,7 @@ sequenceDiagram
 
 ### 21. List documents
 
-`document/app/service.go` (`List`), `document/app/cursor.go`, `document/infra/queries.sql`
+`document/app/service.go` (`ListDocuments`), `document/app/cursor.go`, `document/infra/queries.sql`
 (`ListDocuments`).
 
 ```mermaid
@@ -125,7 +125,7 @@ sequenceDiagram
 
 ### 22. View one document
 
-`document/app/service.go` (`Get`), `document/domain` (`IsVisibleTo`).
+`document/app/service.go` (`GetDocument`), `document/domain` (`IsVisibleTo`).
 
 ```mermaid
 sequenceDiagram
@@ -176,7 +176,7 @@ sequenceDiagram
 
 ### 24. Rename, share and unshare
 
-`document/app/service.go` (`Update`), `document/infra/postgres.go` (`UpdateDetails`). One
+`document/app/service.go` (`UpdateDocument`), `document/infra/postgres.go` (`UpdateDetails`). One
 `PATCH` changes the title, the visibility, or both; fields left out keep their value.
 
 ```mermaid
@@ -207,7 +207,7 @@ sequenceDiagram
 
 ### 25. Delete a document
 
-`document/app/service.go` (`Delete`), `document/infra/postgres.go` (`Delete`).
+`document/app/service.go` (`DeleteDocument`), `document/infra/postgres.go` (`DeleteDocument`).
 
 ```mermaid
 sequenceDiagram

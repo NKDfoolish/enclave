@@ -28,6 +28,11 @@ func (p Price) Cost(usage Usage) int64 {
 	return (input + output) / 1_000_000
 }
 
+// IsFree reports whether the price is zero: a local model, or a provider's free tier.
+func (p Price) IsFree() bool {
+	return p.InputMicroUSDPerMTok == 0 && p.OutputMicroUSDPerMTok == 0
+}
+
 // Route is one way to serve an alias: a provider and that provider's own model name.
 type Route struct {
 	Provider Provider
@@ -129,15 +134,31 @@ func (c Catalog) Aliases() []Alias {
 
 // Policy is a workspace's AI settings as the gateway enforces them.
 type Policy struct {
-	allowedExternal []string
+	// AllowedExternal names the external providers the workspace admin allowed.
+	AllowedExternal []string
+	// RedactPII replaces personal identifiers before content goes to an external provider.
+	RedactPII bool
+	// MonthlyBudgetMicroUSD caps the workspace's model cost per calendar month (UTC); nil
+	// means no cap.
+	MonthlyBudgetMicroUSD *int64
+	// SpentThisMonthMicroUSD is the cost of the workspace's model calls this month so far.
+	SpentThisMonthMicroUSD int64
 }
 
-func NewPolicy(allowedExternal []string) Policy {
-	return Policy{allowedExternal: slices.Clone(allowedExternal)}
+// IsOverBudget reports whether the workspace has a monthly budget and has used it up. Calls
+// already running when the cap is reached still finish, so the spend can pass it slightly.
+func (p Policy) IsOverBudget() bool {
+	return p.MonthlyBudgetMicroUSD != nil && p.SpentThisMonthMicroUSD >= *p.MonthlyBudgetMicroUSD
 }
 
 // Allows reports whether content may be sent to provider. Providers inside Enclave are
 // always allowed; external ones only when the workspace admin listed them.
 func (p Policy) Allows(provider Provider) bool {
-	return !provider.External || slices.Contains(p.allowedExternal, provider.Name)
+	return !provider.External || slices.Contains(p.AllowedExternal, provider.Name)
+}
+
+// RedactsFor reports whether content for provider must have its PII replaced first: only
+// external providers, and only when the workspace has redaction on.
+func (p Policy) RedactsFor(provider Provider) bool {
+	return provider.External && p.RedactPII
 }

@@ -9,13 +9,30 @@ option go_package = "enclave/gen/go/enclave/rag/v1;ragv1";
 // The Core API calls it after checking the user's membership; it passes the workspace and the
 // document visibilities the user may read. The RAG service never decides access by itself: it
 // filters by these values and re-checks every retrieved document against Postgres.
+//
+// Failures are gRPC status codes: INVALID_ARGUMENT (a bad request), NOT_FOUND (DocumentText),
+// FAILED_PRECONDITION (a workspace setting blocks the model call, or a file cannot be read),
+// RESOURCE_EXHAUSTED (the workspace hit the LLM Gateway's rate limit; a google.rpc.RetryInfo
+// detail says how long to wait) and UNAVAILABLE (try again later).
 service RagService {
   // Ping proves the Go -> Python gRPC path works.
   rpc Ping(PingRequest) returns (PingResponse);
 
   // Answer streams an answer: first the sources found, then the text as the model writes it,
-  // then which sources the answer cited.
+  // then which sources the answer cited. A question the safety model refuses ends with
+  // INVALID_ARGUMENT and a google.rpc.ErrorInfo detail with reason "QUESTION_BLOCKED" (domain
+  // "rag.enclave", metadata "risk"); a safety model that cannot be reached gives UNAVAILABLE.
   rpc Answer(AnswerRequest) returns (stream AnswerResponse);
+
+  // Search returns the passages most relevant to a query, after the same visibility filter and
+  // Postgres re-check as Answer, without calling a chat model. Used by the MCP server's
+  // search_documents tool.
+  rpc Search(SearchRequest) returns (SearchResponse);
+
+  // DocumentText returns a document's extracted text as sections (one per PDF page or heading).
+  // The Core API has already checked that the caller may read the document; the RAG service
+  // checks again that it belongs to the workspace, has an allowed visibility and is ready.
+  rpc DocumentText(DocumentTextRequest) returns (DocumentTextResponse);
 }
 
 message PingRequest {
@@ -78,4 +95,56 @@ message Source {
 message Done {
   // Numbers of the sources the answer cites. Empty when the answer cites none.
   repeated int32 cited = 1;
+  // Whether a safety model found the answer supported by the sources it cites: "supported",
+  // "unsupported" or "unchecked" (no citations, no safety model, or it could not be reached).
+  string support = 2;
+}
+
+message SearchRequest {
+  string workspace_id = 1;
+  // Document visibilities the user may read: "internal", "client_common".
+  repeated string visibilities = 2;
+  string query = 3;
+  // Most passages to return, 1-20.
+  int32 limit = 4;
+  string request_id = 5;
+}
+
+message SearchResponse {
+  // Best match first. Empty when nothing scores above the relevance threshold.
+  repeated Passage passages = 1;
+}
+
+message Passage {
+  string document_id = 1;
+  string title = 2;
+  int32 page = 3;
+  string section = 4;
+  // The full passage text (a chunk of at most about 1,200 characters).
+  string text = 5;
+  // Relevance; only the order is meaningful. Hybrid search (the default): the reciprocal rank
+  // fusion score, about 0.016-0.033. RAG_SEARCH_MODE=dense: the cosine similarity, 0-1.
+  float score = 6;
+}
+
+message DocumentTextRequest {
+  string workspace_id = 1;
+  string document_id = 2;
+  // Visibilities the caller may read; the document must have one of them.
+  repeated string visibilities = 3;
+  // Most characters to return; longer documents are cut and marked truncated.
+  int32 max_chars = 4;
+  string request_id = 5;
+}
+
+message DocumentTextResponse {
+  string title = 1;
+  repeated Section sections = 2;
+  bool truncated = 3;
+}
+
+message Section {
+  int32 page = 1;
+  string heading = 2;
+  string text = 3;
 }

@@ -98,5 +98,5 @@ gateway's logs, and callers get a stable code such as `provider_error`.
   caller as `finish_reason: content_filter`, and switching models stays the gateway's decision so
   accounting always names the model that answered.
 - Not done yet: tool calling and multimodal messages (needed by the agent, Part 7), per-workspace
-  token or cost budgets, circuit breakers, caching, OpenTelemetry metrics (Part 9). Shutdown waits
+  token or cost budgets, circuit breakers, caching, OpenTelemetry metrics (Part 8). Shutdown waits
   up to the shutdown timeout for open streams, then cuts them.

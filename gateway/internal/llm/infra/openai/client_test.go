@@ -265,3 +265,25 @@ func TestJSONOutputAndTopPAreForwarded(t *testing.T) {
 		t.Fatalf("request = %v", got)
 	}
 }
+
+func TestLogprobsAreReadFromTheStream(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":"Yes"},"logprobs":{"content":[{"token":"Yes","logprob":-0.05,"top_logprobs":[{"token":"Yes","logprob":-0.05},{"token":"No","logprob":-3.0}]}]},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+	req := question()
+	req.Logprobs, req.TopLogprobs = true, 2
+
+	stream, err := newClient(server, "").StreamChat(context.Background(), "m", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Close() }()
+	chunk, err := stream.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chunk.Logprobs) != 1 || chunk.Logprobs[0].Token != "Yes" || len(chunk.Logprobs[0].Top) != 2 || chunk.Logprobs[0].Top[1].Logprob != -3.0 {
+		t.Fatalf("logprobs = %+v", chunk.Logprobs)
+	}
+}

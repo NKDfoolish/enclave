@@ -19,8 +19,10 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	RagService_Ping_FullMethodName   = "/enclave.rag.v1.RagService/Ping"
-	RagService_Answer_FullMethodName = "/enclave.rag.v1.RagService/Answer"
+	RagService_Ping_FullMethodName         = "/enclave.rag.v1.RagService/Ping"
+	RagService_Answer_FullMethodName       = "/enclave.rag.v1.RagService/Answer"
+	RagService_Search_FullMethodName       = "/enclave.rag.v1.RagService/Search"
+	RagService_DocumentText_FullMethodName = "/enclave.rag.v1.RagService/DocumentText"
 )
 
 // RagServiceClient is the client API for RagService service.
@@ -32,12 +34,27 @@ const (
 // The Core API calls it after checking the user's membership; it passes the workspace and the
 // document visibilities the user may read. The RAG service never decides access by itself: it
 // filters by these values and re-checks every retrieved document against Postgres.
+//
+// Failures are gRPC status codes: INVALID_ARGUMENT (a bad request), NOT_FOUND (DocumentText),
+// FAILED_PRECONDITION (a workspace setting blocks the model call, or a file cannot be read),
+// RESOURCE_EXHAUSTED (the workspace hit the LLM Gateway's rate limit; a google.rpc.RetryInfo
+// detail says how long to wait) and UNAVAILABLE (try again later).
 type RagServiceClient interface {
 	// Ping proves the Go -> Python gRPC path works.
 	Ping(ctx context.Context, in *PingRequest, opts ...grpc.CallOption) (*PingResponse, error)
 	// Answer streams an answer: first the sources found, then the text as the model writes it,
-	// then which sources the answer cited.
+	// then which sources the answer cited. A question the safety model refuses ends with
+	// INVALID_ARGUMENT and a google.rpc.ErrorInfo detail with reason "QUESTION_BLOCKED" (domain
+	// "rag.enclave", metadata "risk"); a safety model that cannot be reached gives UNAVAILABLE.
 	Answer(ctx context.Context, in *AnswerRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[AnswerResponse], error)
+	// Search returns the passages most relevant to a query, after the same visibility filter and
+	// Postgres re-check as Answer, without calling a chat model. Used by the MCP server's
+	// search_documents tool.
+	Search(ctx context.Context, in *SearchRequest, opts ...grpc.CallOption) (*SearchResponse, error)
+	// DocumentText returns a document's extracted text as sections (one per PDF page or heading).
+	// The Core API has already checked that the caller may read the document; the RAG service
+	// checks again that it belongs to the workspace, has an allowed visibility and is ready.
+	DocumentText(ctx context.Context, in *DocumentTextRequest, opts ...grpc.CallOption) (*DocumentTextResponse, error)
 }
 
 type ragServiceClient struct {
@@ -77,6 +94,26 @@ func (c *ragServiceClient) Answer(ctx context.Context, in *AnswerRequest, opts .
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type RagService_AnswerClient = grpc.ServerStreamingClient[AnswerResponse]
 
+func (c *ragServiceClient) Search(ctx context.Context, in *SearchRequest, opts ...grpc.CallOption) (*SearchResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SearchResponse)
+	err := c.cc.Invoke(ctx, RagService_Search_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *ragServiceClient) DocumentText(ctx context.Context, in *DocumentTextRequest, opts ...grpc.CallOption) (*DocumentTextResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DocumentTextResponse)
+	err := c.cc.Invoke(ctx, RagService_DocumentText_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // RagServiceServer is the server API for RagService service.
 // All implementations must embed UnimplementedRagServiceServer
 // for forward compatibility.
@@ -86,12 +123,27 @@ type RagService_AnswerClient = grpc.ServerStreamingClient[AnswerResponse]
 // The Core API calls it after checking the user's membership; it passes the workspace and the
 // document visibilities the user may read. The RAG service never decides access by itself: it
 // filters by these values and re-checks every retrieved document against Postgres.
+//
+// Failures are gRPC status codes: INVALID_ARGUMENT (a bad request), NOT_FOUND (DocumentText),
+// FAILED_PRECONDITION (a workspace setting blocks the model call, or a file cannot be read),
+// RESOURCE_EXHAUSTED (the workspace hit the LLM Gateway's rate limit; a google.rpc.RetryInfo
+// detail says how long to wait) and UNAVAILABLE (try again later).
 type RagServiceServer interface {
 	// Ping proves the Go -> Python gRPC path works.
 	Ping(context.Context, *PingRequest) (*PingResponse, error)
 	// Answer streams an answer: first the sources found, then the text as the model writes it,
-	// then which sources the answer cited.
+	// then which sources the answer cited. A question the safety model refuses ends with
+	// INVALID_ARGUMENT and a google.rpc.ErrorInfo detail with reason "QUESTION_BLOCKED" (domain
+	// "rag.enclave", metadata "risk"); a safety model that cannot be reached gives UNAVAILABLE.
 	Answer(*AnswerRequest, grpc.ServerStreamingServer[AnswerResponse]) error
+	// Search returns the passages most relevant to a query, after the same visibility filter and
+	// Postgres re-check as Answer, without calling a chat model. Used by the MCP server's
+	// search_documents tool.
+	Search(context.Context, *SearchRequest) (*SearchResponse, error)
+	// DocumentText returns a document's extracted text as sections (one per PDF page or heading).
+	// The Core API has already checked that the caller may read the document; the RAG service
+	// checks again that it belongs to the workspace, has an allowed visibility and is ready.
+	DocumentText(context.Context, *DocumentTextRequest) (*DocumentTextResponse, error)
 	mustEmbedUnimplementedRagServiceServer()
 }
 
@@ -107,6 +159,12 @@ func (UnimplementedRagServiceServer) Ping(context.Context, *PingRequest) (*PingR
 }
 func (UnimplementedRagServiceServer) Answer(*AnswerRequest, grpc.ServerStreamingServer[AnswerResponse]) error {
 	return status.Errorf(codes.Unimplemented, "method Answer not implemented")
+}
+func (UnimplementedRagServiceServer) Search(context.Context, *SearchRequest) (*SearchResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Search not implemented")
+}
+func (UnimplementedRagServiceServer) DocumentText(context.Context, *DocumentTextRequest) (*DocumentTextResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DocumentText not implemented")
 }
 func (UnimplementedRagServiceServer) mustEmbedUnimplementedRagServiceServer() {}
 func (UnimplementedRagServiceServer) testEmbeddedByValue()                    {}
@@ -158,6 +216,42 @@ func _RagService_Answer_Handler(srv interface{}, stream grpc.ServerStream) error
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type RagService_AnswerServer = grpc.ServerStreamingServer[AnswerResponse]
 
+func _RagService_Search_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SearchRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RagServiceServer).Search(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RagService_Search_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RagServiceServer).Search(ctx, req.(*SearchRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RagService_DocumentText_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DocumentTextRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RagServiceServer).DocumentText(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RagService_DocumentText_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RagServiceServer).DocumentText(ctx, req.(*DocumentTextRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // RagService_ServiceDesc is the grpc.ServiceDesc for RagService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -168,6 +262,14 @@ var RagService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Ping",
 			Handler:    _RagService_Ping_Handler,
+		},
+		{
+			MethodName: "Search",
+			Handler:    _RagService_Search_Handler,
+		},
+		{
+			MethodName: "DocumentText",
+			Handler:    _RagService_DocumentText_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

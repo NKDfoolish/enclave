@@ -1,4 +1,4 @@
-// Enclave web UI: login, workspaces, members, invitations, documents and questions.
+// Enclave web UI: login, workspaces, members, invitations, documents, questions and agent tasks.
 // Plain DOM APIs only. User data is always inserted with textContent, never innerHTML,
 // so names and emails cannot inject markup (XSS).
 
@@ -8,6 +8,7 @@ const $ = (id) => document.getElementById(id);
 let currentUser = null;
 let currentWorkspace = null;
 let currentConversation = null;
+let currentTask = null;
 let pendingInviteToken = readInviteToken();
 
 class ApiError extends Error {
@@ -250,9 +251,15 @@ async function openWorkspace(workspaceID) {
   }
   if (isAdmin) {
     await loadInvitations();
+    await loadAuditEvents();
   }
+  $("mcp-token-new").hidden = true;
+  await loadMCPTokens();
   currentConversation = null;
   await loadConversations();
+  currentTask = null;
+  $("agent-task").hidden = true;
+  await loadAgentTasks();
   showView("workspace-view");
 }
 
@@ -411,8 +418,12 @@ function formatSize(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+// memberNames maps user IDs to display names, for the audit log; filled by loadMembers.
+let memberNames = new Map();
+
 async function loadMembers(isAdmin) {
   const { members } = await api("GET", `/v1/workspaces/${currentWorkspace.id}/members`);
+  memberNames = new Map(members.map((member) => [member.user_id, member.display_name]));
   const rows = $("member-rows");
   rows.replaceChildren();
   for (const member of members) {
@@ -466,6 +477,39 @@ async function removeMember(member) {
   });
 }
 
+// --- Audit log (admins) -------------------------------------------------------------------
+
+let auditCursor = null;
+
+// loadAuditEvents shows the newest audit events, or appends the next page when more is true.
+async function loadAuditEvents(more = false) {
+  const query = more && auditCursor ? `?cursor=${encodeURIComponent(auditCursor)}` : "";
+  const page = await api("GET", `/v1/workspaces/${currentWorkspace.id}/audit-events${query}`);
+  const list = $("audit-list");
+  if (!more) {
+    list.replaceChildren();
+  }
+  for (const event of page.events) {
+    list.append(element("li", auditLine(event)));
+  }
+  if (!more && page.events.length === 0) {
+    list.append(element("li", "No changes recorded yet.", "muted"));
+  }
+  auditCursor = page.next_cursor;
+  $("audit-more").hidden = !auditCursor;
+}
+
+// auditLine describes one event: when, who, what, on what, with its details.
+function auditLine(event) {
+  const actor = event.actor_id ? memberNames.get(event.actor_id) || event.actor_id : "a deleted user";
+  const target = memberNames.get(event.target_id) || event.target_id;
+  const details = Object.entries(event.details).map(([key, value]) => `${key}=${value}`).join(", ");
+  const when = new Date(event.occurred_at).toLocaleString();
+  return `${when} · ${actor} · ${event.action} · ${event.target_type} ${target}${details ? ` (${details})` : ""}`;
+}
+
+$("audit-more").addEventListener("click", () => attempt(() => loadAuditEvents(true)));
+
 // --- AI settings --------------------------------------------------------------------------
 
 async function loadAISettings(isAdmin) {
@@ -483,7 +527,30 @@ async function loadAISettings(isAdmin) {
     label.append(checkbox, ` ${provider}`);
     options.append(label);
   }
+  $("ai-redact-pii").checked = settings.redact_pii;
+  $("ai-redact-pii").disabled = !isAdmin;
+  $("ai-mcp-allowed").checked = settings.mcp_clients_allowed;
+  $("ai-mcp-allowed").disabled = !isAdmin;
+  const budget = settings.monthly_budget_microusd;
+  $("ai-budget").value = budget === null ? "" : dollars(budget);
+  $("ai-budget").disabled = !isAdmin;
+  const spent = `Spent this month: US$${dollars(settings.spent_this_month_microusd)}`;
+  $("ai-spent").textContent = budget === null ? `${spent}.`
+    : `${spent} of US$${dollars(budget)}. Over the budget only free models answer.`;
   $("ai-settings-save").hidden = !isAdmin;
+}
+
+const MICRO_USD_PER_USD = 1000000;
+
+// dollars formats an amount in millionths of a US dollar as dollars with cents.
+function dollars(microUSD) {
+  return (microUSD / MICRO_USD_PER_USD).toFixed(2);
+}
+
+// budgetMicroUSD reads the budget field (US dollars) as micro-dollars; empty means no limit.
+function budgetMicroUSD() {
+  const value = $("ai-budget").value.trim();
+  return value === "" ? null : Math.round(Number(value) * MICRO_USD_PER_USD);
 }
 
 $("ai-settings-form").addEventListener("submit", (event) => {
@@ -491,11 +558,68 @@ $("ai-settings-form").addEventListener("submit", (event) => {
   const checked = event.target.querySelectorAll("input[name=provider]:checked");
   const providers = Array.from(checked, (checkbox) => checkbox.value);
   attempt(async () => {
-    await api("PUT", `/v1/workspaces/${currentWorkspace.id}/ai-settings`, { external_providers: providers });
-    notify(providers.length ? `Allowed: ${providers.join(", ")}.` : "Only local models are allowed now.");
+    const mcpAllowed = $("ai-mcp-allowed").checked;
+    await api("PUT", `/v1/workspaces/${currentWorkspace.id}/ai-settings`, {
+      external_providers: providers,
+      mcp_clients_allowed: mcpAllowed,
+      redact_pii: $("ai-redact-pii").checked,
+      monthly_budget_microusd: budgetMicroUSD(),
+    });
+    const models = providers.length ? `Allowed: ${providers.join(", ")}.` : "Only local models are allowed.";
+    notify(`${models} MCP clients ${mcpAllowed ? "allowed" : "not allowed"}.`);
     await loadAISettings(true);
   });
 });
+
+// --- MCP access tokens --------------------------------------------------------------------
+// Every member manages their own tokens; nobody, admins included, sees another member's.
+
+function mcpTokensPath(suffix = "") {
+  return `/v1/workspaces/${currentWorkspace.id}/mcp-tokens${suffix}`;
+}
+
+async function loadMCPTokens() {
+  const { tokens } = await api("GET", mcpTokensPath());
+  const list = $("mcp-token-list");
+  list.replaceChildren();
+  if (tokens.length === 0) {
+    list.append(element("li", "You have no MCP tokens in this workspace.", "muted"));
+  }
+  for (const token of tokens) {
+    const expires = new Date(token.expires_at).toLocaleDateString();
+    const used = token.last_used_at ? `last used ${new Date(token.last_used_at).toLocaleString()}` : "never used";
+    const item = element("li");
+    item.append(
+      element("span", `${token.name} · expires ${expires} · ${used}`),
+      button("Revoke", () => revokeMCPToken(token), "danger"),
+    );
+    list.append(item);
+  }
+}
+
+$("mcp-token-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = new FormData(event.target);
+  attempt(async () => {
+    const created = await api("POST", mcpTokensPath(), {
+      name: form.get("name"),
+      expires_in_days: Number(form.get("days")) || 0,
+    });
+    event.target.reset();
+    $("mcp-token-secret").textContent = created.token;
+    $("mcp-token-new").hidden = false;
+    await loadMCPTokens();
+  });
+});
+
+async function revokeMCPToken(token) {
+  await attempt(async () => {
+    await api("DELETE", mcpTokensPath(`/${token.id}`));
+    $("mcp-token-new").hidden = true;
+    notify(`Token "${token.name}" was revoked.`);
+    await loadMCPTokens();
+  });
+}
 
 async function loadInvitations() {
   const { invitations } = await api("GET", `/v1/workspaces/${currentWorkspace.id}/invitations`);
@@ -588,6 +712,10 @@ function messageNode(message) {
   const text = element("p", message.content, message.hidden ? "muted" : "");
   node.append(text);
   node.append(citationList(message.citations ?? []));
+  if (message.support === "unsupported" && !message.hidden) {
+    // The safety model could not find this answer's claims in the sources it cites.
+    node.append(element("p", "Check this answer: its sources may not say this.", "warning-text"));
+  }
   return node;
 }
 
@@ -644,22 +772,41 @@ async function ask(question) {
   messages.append(answer);
 
   let started = false;
-  await streamAnswer(conversationsPath(`/${currentConversation}/messages`), question, (name, data) => {
-    if (name === "delta") {
-      if (!started) {
-        text.textContent = "";
-        text.className = "";
-        started = true;
+  try {
+    await streamAnswer(conversationsPath(`/${currentConversation}/messages`), question, (name, data) => {
+      if (name === "delta") {
+        if (!started) {
+          text.textContent = "";
+          text.className = "";
+          started = true;
+        }
+        text.textContent += data.text;
+      } else if (name === "done") {
+        answer.replaceWith(messageNode(data.message));
+      } else if (name === "error") {
+        showAnswerFailure(text, data.error.message, question);
       }
-      text.textContent += data.text;
-    } else if (name === "done") {
-      answer.replaceWith(messageNode(data.message));
-    } else if (name === "error") {
-      text.textContent = data.error.message;
-      text.className = "muted";
+    });
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status === 401) {
+      throw error;
     }
-  });
+    // A refused question (rate limit, no model allowed, RAG down) is shown where the answer
+    // would have been, with the API's message, which says how long to wait when that helps.
+    showAnswerFailure(text, error.message, question);
+  }
   await loadConversations();
+}
+
+// showAnswerFailure replaces the answer with why it failed and puts the question back in the
+// box, so asking again is one click.
+function showAnswerFailure(text, message, question) {
+  text.textContent = message;
+  text.className = "error-text";
+  const input = $("ask-form").elements.question;
+  if (!input.value) {
+    input.value = question;
+  }
 }
 
 async function streamAnswer(path, question, onEvent) {
@@ -691,3 +838,148 @@ async function streamAnswer(path, question, onEvent) {
     }
   }
 }
+
+// --- Agent tasks --------------------------------------------------------------------------
+// A task runs in the agent service; this page polls GET .../agent/tasks/{id} while it works.
+// When the agent proposes saving a draft, the owner can edit it, then approve or reject. The
+// Core API binds the approval to exactly the title and content sent here.
+
+const finishedStatuses = ["completed", "rejected", "failed", "cancelled"];
+const statusLabels = {
+  not_started: "not started",
+  running: "working…",
+  waiting_approval: "waiting for your approval",
+  interrupted: "interrupted — resume to continue",
+  completed: "completed",
+  rejected: "rejected",
+  cancelled: "cancelled",
+  failed: "failed",
+  unavailable: "agent unavailable — try again later",
+};
+let agentPoll = null;
+let shownActionID = null;
+
+function agentPath(suffix = "") {
+  return `/v1/workspaces/${currentWorkspace.id}/agent/tasks${suffix}`;
+}
+
+async function loadAgentTasks() {
+  const { tasks } = await api("GET", agentPath());
+  const list = $("agent-task-list");
+  list.replaceChildren();
+  if (tasks.length === 0) {
+    list.append(element("li", "No tasks yet.", "muted"));
+  }
+  for (const task of tasks) {
+    const label = task.goal.length > 60 ? `${task.goal.slice(0, 60)}…` : task.goal;
+    const item = element("li");
+    const link = button(label, () => attempt(() => openTask(task.id)), "link");
+    link.classList.toggle("active", task.id === currentTask);
+    item.append(link);
+    list.append(item);
+  }
+}
+
+async function openTask(taskID) {
+  currentTask = taskID;
+  shownActionID = null;
+  await refreshTask();
+  await loadAgentTasks();
+}
+
+async function refreshTask() {
+  clearTimeout(agentPoll);
+  const taskID = currentTask;
+  const { task, run } = await api("GET", agentPath(`/${taskID}`));
+  if (taskID !== currentTask) {
+    return; // another task was opened meanwhile
+  }
+  renderTask(task, run);
+  if (run.status === "running") {
+    agentPoll = setTimeout(() => {
+      if (currentTask === taskID) {
+        attempt(refreshTask);
+      }
+    }, 1500);
+  }
+}
+
+function renderTask(task, run) {
+  $("agent-task").hidden = false;
+  $("agent-goal").textContent = task.goal;
+  $("agent-status").textContent = statusLabels[run.status] ?? run.status;
+  const usage = run.usage;
+  $("agent-usage").textContent =
+    `${usage.steps}/${usage.max_steps} steps · ${usage.model_calls}/${usage.max_model_calls} model calls · ` +
+    `$${(usage.cost_microusd / 1e6).toFixed(4)} of $${(usage.max_cost_microusd / 1e6).toFixed(2)}`;
+  $("agent-error").textContent = run.error ?? "";
+  $("agent-error").hidden = !run.error;
+
+  const steps = $("agent-steps");
+  steps.replaceChildren(...run.steps.map((s) => element("li", `${s.name}: ${s.detail}`)));
+  $("agent-sources").textContent = run.sources.length
+    ? `Sources: ${run.sources.map((s) => s.title).join(", ")}`
+    : "";
+  $("agent-comparison").textContent = run.comparison;
+  $("agent-comparison-box").hidden = !run.comparison;
+
+  const action = run.pending_action;
+  const form = $("agent-approval");
+  form.hidden = !action;
+  if (action && action.action_id !== shownActionID) {
+    shownActionID = action.action_id; // fill once, so polling never overwrites your edits
+    $("agent-reason").textContent = action.reason;
+    form.elements.title.value = action.args.title;
+    form.elements.content.value = action.args.content;
+  }
+  $("agent-saved").hidden = !run.document_id;
+  $("agent-resume").hidden = !["interrupted", "not_started"].includes(run.status);
+  $("agent-cancel").hidden = finishedStatuses.includes(run.status);
+}
+
+$("agent-task-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const goal = new FormData(event.target).get("goal");
+  attempt(async () => {
+    const created = await api("POST", agentPath(), { goal });
+    event.target.reset();
+    if (!created.started) {
+      notify("The task was saved, but the agent is unavailable. Resume it later.", true);
+    }
+    await openTask(created.task.id);
+  });
+});
+
+async function decide(decision) {
+  const form = $("agent-approval");
+  await attempt(async () => {
+    await api("POST", agentPath(`/${currentTask}/decision`), {
+      action_id: shownActionID,
+      decision,
+      title: form.elements.title.value,
+      content: form.elements.content.value,
+    });
+    form.hidden = true;
+    await refreshTask();
+  });
+}
+
+$("agent-approval").addEventListener("submit", (event) => {
+  event.preventDefault();
+  decide("approve");
+});
+$("agent-reject").addEventListener("click", () => decide("reject"));
+
+$("agent-resume").addEventListener("click", () =>
+  attempt(async () => {
+    await api("POST", agentPath(`/${currentTask}/resume`));
+    await refreshTask();
+  }),
+);
+
+$("agent-cancel").addEventListener("click", () =>
+  attempt(async () => {
+    await api("POST", agentPath(`/${currentTask}/cancel`));
+    await refreshTask();
+  }),
+);

@@ -26,6 +26,9 @@ const (
 	RoleSystem    Role = "system"
 	RoleUser      Role = "user"
 	RoleAssistant Role = "assistant"
+	// RoleContext is retrieved text given to a safety model as a turn of its own (Granite
+	// Guardian checks an answer against it). Providers without the role get it as user text.
+	RoleContext Role = "context"
 )
 
 type Message struct {
@@ -34,8 +37,9 @@ type Message struct {
 }
 
 const (
-	maxMessages  = 200
-	maxMaxTokens = 128_000
+	maxMessages    = 200
+	maxMaxTokens   = 128_000
+	maxTopLogprobs = 20
 )
 
 // ChatRequest is a chat call in provider-neutral form. Model is a catalog alias such as
@@ -52,6 +56,12 @@ type ChatRequest struct {
 	// JSONOutput asks for a single JSON object as the answer (OpenAI's "json_object" response
 	// format). Providers without such a mode get only the instruction in the prompt.
 	JSONOutput bool
+	// Logprobs asks for the log probability of each generated token, and TopLogprobs for that
+	// many likeliest alternatives at each position (OpenAI's logprobs). A classifier reads its
+	// confidence from them instead of trusting the one token it picked. Providers that cannot
+	// report them refuse the request.
+	Logprobs    bool
+	TopLogprobs int
 }
 
 // Validate checks what every provider would reject anyway, so a bad request fails fast with
@@ -66,11 +76,11 @@ func (r ChatRequest) Validate() error {
 	hasUserMessage := false
 	for i, message := range r.Messages {
 		switch message.Role {
-		case RoleSystem, RoleAssistant:
+		case RoleSystem, RoleAssistant, RoleContext:
 		case RoleUser:
 			hasUserMessage = true
 		default:
-			return invalid(fmt.Sprintf("messages[%d].role must be system, user or assistant", i))
+			return invalid(fmt.Sprintf("messages[%d].role must be system, user, assistant or context", i))
 		}
 		if !utf8.ValidString(message.Content) {
 			return invalid(fmt.Sprintf("messages[%d].content must be valid UTF-8", i))
@@ -87,6 +97,9 @@ func (r ChatRequest) Validate() error {
 	}
 	if r.TopP != nil && (*r.TopP <= 0 || *r.TopP > 1) {
 		return invalid("top_p must be greater than 0 and at most 1")
+	}
+	if r.TopLogprobs < 0 || r.TopLogprobs > maxTopLogprobs || (r.TopLogprobs > 0 && !r.Logprobs) {
+		return invalid(fmt.Sprintf("top_logprobs must be 0-%d, and needs logprobs: true", maxTopLogprobs))
 	}
 	return nil
 }
@@ -106,6 +119,22 @@ type Chunk struct {
 	Content      string
 	FinishReason FinishReason
 	Usage        *Usage
+	// Logprobs has one entry per token in Content, when the request asked for them.
+	Logprobs []TokenLogprob
+}
+
+// TokenLogprob is the natural log of the probability of one generated token, with the
+// likeliest alternatives the model weighed at that position.
+type TokenLogprob struct {
+	Token   string
+	Logprob float64
+	Top     []TopLogprob
+}
+
+// TopLogprob is one alternative token and its log probability.
+type TopLogprob struct {
+	Token   string
+	Logprob float64
 }
 
 type Usage struct {
@@ -122,10 +151,14 @@ var (
 	// ErrNoAllowedProvider: every route of the alias goes to a provider that is either not
 	// configured or not allowed by the workspace's AI settings.
 	ErrNoAllowedProvider = errors.New("no provider allowed for this model")
+	// ErrBudgetExceeded: the workspace used up its monthly budget and the alias has no route
+	// that costs nothing.
+	ErrBudgetExceeded = errors.New("monthly budget exceeded")
 	// ErrAllProvidersFailed: every allowed route was tried and failed before any output.
 	ErrAllProvidersFailed = errors.New("all providers failed")
 )
 
+// invalid wraps ErrInvalidRequest with a message safe to show the caller.
 func invalid(message string) error {
 	return fmt.Errorf("%w: %s", ErrInvalidRequest, message)
 }

@@ -4,7 +4,8 @@
 //	event: sources   {"sources": [{number, document_id, title, page, section, snippet}]}
 //	event: delta     {"text": "..."}            (many)
 //	event: done      {"message": {...}}         the stored answer with its citations
-//	event: error     {"error": {"code", "message"}}  if the answer fails after it started
+//	event: error     {"error": {"code", "message"[, "retry_after_s"]}}  if the answer fails
+//	                 after it started; retry_after_s comes with code "rate_limited"
 package transport
 
 import (
@@ -14,6 +15,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,10 +31,12 @@ type Handler struct {
 	logger  *slog.Logger
 }
 
+// NewHandler returns the HTTP handler for the chat routes.
 func NewHandler(service *app.Service, logger *slog.Logger) *Handler {
 	return &Handler{service: service, logger: logger}
 }
 
+// RegisterRoutes adds the chat routes to mux, all behind requireAuth.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux, requireAuth httpserver.Middleware) {
 	const base = "/v1/workspaces/{workspaceID}/conversations"
 	routes := map[string]http.HandlerFunc{
@@ -54,6 +58,7 @@ type conversationResponse struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// newConversationResponse converts a conversation into its JSON shape.
 func newConversationResponse(c domain.Conversation) conversationResponse {
 	return conversationResponse{ID: c.ID.String(), Title: c.Title, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt}
 }
@@ -67,6 +72,7 @@ type citationResponse struct {
 	Snippet    string `json:"snippet,omitempty"`
 }
 
+// newCitationResponses converts citations into their JSON shape.
 func newCitationResponses(citations []domain.Citation) []citationResponse {
 	responses := make([]citationResponse, 0, len(citations))
 	for _, c := range citations {
@@ -87,14 +93,17 @@ type messageResponse struct {
 	Content   string             `json:"content"`
 	Citations []citationResponse `json:"citations"`
 	Grounded  bool               `json:"grounded"`
-	Hidden    bool               `json:"hidden"`
-	CreatedAt time.Time          `json:"created_at"`
+	// Support is "supported", "unsupported" or "unchecked" for answers, "" for questions.
+	Support   string    `json:"support"`
+	Hidden    bool      `json:"hidden"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
+// newMessageResponse converts a message into its JSON shape.
 func newMessageResponse(m domain.Message) messageResponse {
 	response := messageResponse{
 		ID: m.ID, Role: string(m.Role), Content: m.Content, Citations: newCitationResponses(m.Citations),
-		Grounded: m.Grounded, Hidden: m.Hidden, CreatedAt: m.CreatedAt,
+		Grounded: m.Grounded, Support: m.Support, Hidden: m.Hidden, CreatedAt: m.CreatedAt,
 	}
 	if m.Hidden {
 		response.Content = hiddenAnswer
@@ -103,6 +112,7 @@ func newMessageResponse(m domain.Message) messageResponse {
 	return response
 }
 
+// start handles POST .../conversations: create an empty conversation.
 func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 	workspaceID, ok := pathID(w, r, "workspaceID")
 	if !ok {
@@ -116,6 +126,7 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, http.StatusCreated, newConversationResponse(conversation))
 }
 
+// list handles GET .../conversations: the caller's conversations.
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	workspaceID, ok := pathID(w, r, "workspaceID")
 	if !ok {
@@ -133,6 +144,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"conversations": response})
 }
 
+// get handles GET .../conversations/{id}: one conversation with its messages.
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	workspaceID, conversationID, ok := pathIDs(w, r)
 	if !ok {
@@ -153,6 +165,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// delete handles DELETE .../conversations/{id}.
 func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 	workspaceID, conversationID, ok := pathIDs(w, r)
 	if !ok {
@@ -165,6 +178,7 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// ask handles POST .../messages: ask a question and stream the answer as server-sent events.
 func (h *Handler) ask(w http.ResponseWriter, r *http.Request) {
 	workspaceID, conversationID, ok := pathIDs(w, r)
 	if !ok {
@@ -190,8 +204,14 @@ func (h *Handler) ask(w http.ResponseWriter, r *http.Request) {
 		// The browser left; nobody is reading.
 	default:
 		code, message := errorCode(err)
-		h.logError(r, err)
-		_ = out.event("error", map[string]any{"error": map[string]string{"code": code, "message": message}})
+		if code != "rate_limited" {
+			h.logError(r, err)
+		}
+		body := map[string]any{"code": code, "message": message}
+		if wait, ok := retryAfter(err); ok {
+			body["retry_after_s"] = wait
+		}
+		_ = out.event("error", map[string]any{"error": body})
 	}
 }
 
@@ -202,14 +222,17 @@ type sseOutput struct {
 	started    bool
 }
 
+// Sources sends the "sources" event with the passages the answer may cite.
 func (o *sseOutput) Sources(sources []domain.Citation) error {
 	return o.event("sources", map[string]any{"sources": newCitationResponses(sources)})
 }
 
+// Delta sends the next piece of answer text as a "delta" event.
 func (o *sseOutput) Delta(text string) error {
 	return o.event("delta", map[string]string{"text": text})
 }
 
+// event writes one server-sent event and flushes it to the client.
 func (o *sseOutput) event(name string, data any) error {
 	if !o.started {
 		header := o.w.Header()
@@ -231,11 +254,18 @@ func (o *sseOutput) event(name string, data any) error {
 
 // errorCode maps errors to a stable code and a message safe to show.
 func errorCode(err error) (code, message string) {
+	var rateLimited *domain.RateLimitedError
 	switch {
+	case errors.As(err, &rateLimited):
+		return "rate_limited", rateLimited.Error()
 	case errors.Is(err, domain.ErrNotFound):
 		return "not_found", "not found"
 	case errors.Is(err, domain.ErrInvalidQuestion):
 		return "invalid_question", domain.ErrInvalidQuestion.Error()
+	case errors.Is(err, domain.ErrQuestionBlocked):
+		return "question_blocked", domain.ErrQuestionBlocked.Error()
+	case errors.Is(err, domain.ErrBudgetExceeded):
+		return "budget_exceeded", domain.ErrBudgetExceeded.Error()
 	case errors.Is(err, domain.ErrNoModelAllowed):
 		return "no_model_allowed", domain.ErrNoModelAllowed.Error()
 	case errors.Is(err, domain.ErrAnswerUnavailable), errors.Is(err, context.DeadlineExceeded):
@@ -245,6 +275,7 @@ func errorCode(err error) (code, message string) {
 	}
 }
 
+// writeError maps err to an HTTP status and error code and writes it.
 func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	if r.Context().Err() != nil {
 		return // the caller left
@@ -253,16 +284,32 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 	status := map[string]int{
 		"not_found":          http.StatusNotFound,
 		"invalid_question":   http.StatusBadRequest,
+		"question_blocked":   http.StatusBadRequest,
+		"budget_exceeded":    http.StatusForbidden,
 		"no_model_allowed":   http.StatusConflict,
+		"rate_limited":       http.StatusTooManyRequests,
 		"answer_unavailable": http.StatusServiceUnavailable,
 		"internal_error":     http.StatusInternalServerError,
 	}[code]
 	if status >= http.StatusInternalServerError {
 		h.logError(r, err)
 	}
+	if wait, ok := retryAfter(err); ok {
+		w.Header().Set("Retry-After", strconv.Itoa(wait))
+	}
 	httpserver.WriteError(w, r, status, code, message)
 }
 
+// retryAfter returns the whole seconds a rate-limited caller should wait, if err is one.
+func retryAfter(err error) (int, bool) {
+	var rateLimited *domain.RateLimitedError
+	if !errors.As(err, &rateLimited) {
+		return 0, false
+	}
+	return domain.RetrySeconds(rateLimited.RetryAfter), true
+}
+
+// logError logs an unexpected error once, with the request ID.
 func (h *Handler) logError(r *http.Request, err error) {
 	h.logger.ErrorContext(r.Context(), "chat request failed",
 		slog.String("request_id", httpserver.RequestIDFrom(r.Context())),
@@ -270,6 +317,7 @@ func (h *Handler) logError(r *http.Request, err error) {
 	)
 }
 
+// caller returns the authenticated user that requireAuth put in the request context.
 func caller(r *http.Request) authn.Principal {
 	principal, _ := authn.PrincipalFrom(r.Context())
 	return principal
@@ -285,6 +333,8 @@ func pathID(w http.ResponseWriter, r *http.Request, name string) (uuid.UUID, boo
 	return id, true
 }
 
+// pathIDs parses the workspace and conversation IDs from the path; on failure it writes 404 and
+// returns ok false.
 func pathIDs(w http.ResponseWriter, r *http.Request) (workspaceID, conversationID uuid.UUID, ok bool) {
 	if workspaceID, ok = pathID(w, r, "workspaceID"); !ok {
 		return

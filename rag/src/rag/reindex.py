@@ -17,6 +17,7 @@ log = logging.getLogger("rag.reindex")
 
 
 def main() -> None:
+    """Queue every ready document for indexing again."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
         rows = conn.execute("SELECT id::text FROM documents WHERE status = 'ready'").fetchall()

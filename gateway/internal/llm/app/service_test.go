@@ -443,7 +443,7 @@ func TestChatOnlyUsesProvidersTheWorkspaceAllows(t *testing.T) {
 		h := newHarness(t, harnessOptions{
 			aliases:  []domain.Alias{chatAlias(external, local)},
 			limiter:  allowed(),
-			policy:   domain.NewPolicy(nil),
+			policy:   domain.Policy{},
 			provider: providers(),
 		})
 		out := &recordingOutput{}
@@ -459,7 +459,7 @@ func TestChatOnlyUsesProvidersTheWorkspaceAllows(t *testing.T) {
 		h := newHarness(t, harnessOptions{
 			aliases:  []domain.Alias{chatAlias(external, local)},
 			limiter:  allowed(),
-			policy:   domain.NewPolicy([]string{"external"}),
+			policy:   domain.Policy{AllowedExternal: []string{"external"}},
 			provider: providers(),
 		})
 		out := &recordingOutput{}
@@ -475,7 +475,7 @@ func TestChatOnlyUsesProvidersTheWorkspaceAllows(t *testing.T) {
 		h := newHarness(t, harnessOptions{
 			aliases:  []domain.Alias{chatAlias(external)},
 			limiter:  allowed(),
-			policy:   domain.NewPolicy(nil),
+			policy:   domain.Policy{},
 			provider: providers(),
 		})
 		err := h.service.Chat(context.Background(), testCall, question(), &recordingOutput{})

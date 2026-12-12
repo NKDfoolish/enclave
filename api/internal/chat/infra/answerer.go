@@ -20,10 +20,12 @@ type Answerer struct {
 	rag *ragclient.Client
 }
 
+// NewAnswerer returns an Answerer that calls the RAG service through rag.
 func NewAnswerer(rag *ragclient.Client) *Answerer {
 	return &Answerer{rag: rag}
 }
 
+// Answer streams an answer from the RAG service and passes each event to onEvent.
 func (a *Answerer) Answer(ctx context.Context, req app.AnswerRequest, onEvent func(app.AnswerEvent) error) error {
 	request := &ragv1.AnswerRequest{
 		WorkspaceId: req.WorkspaceID.String(),
@@ -47,6 +49,7 @@ func (a *Answerer) Answer(ctx context.Context, req app.AnswerRequest, onEvent fu
 	return classify(err)
 }
 
+// toEvent converts one gRPC answer message into an app.AnswerEvent.
 func toEvent(resp *ragv1.AnswerResponse) (app.AnswerEvent, error) {
 	switch event := resp.GetEvent().(type) {
 	case *ragv1.AnswerResponse_Sources:
@@ -73,7 +76,7 @@ func toEvent(resp *ragv1.AnswerResponse) (app.AnswerEvent, error) {
 		for _, number := range event.Done.GetCited() {
 			cited = append(cited, int(number))
 		}
-		return app.AnswerEvent{Kind: app.EventDone, Cited: cited}, nil
+		return app.AnswerEvent{Kind: app.EventDone, Cited: cited, Support: domain.ParseSupport(event.Done.GetSupport())}, nil
 	default:
 		return app.AnswerEvent{}, fmt.Errorf("rag returned an empty answer event")
 	}
@@ -84,6 +87,15 @@ func toEvent(resp *ragv1.AnswerResponse) (app.AnswerEvent, error) {
 func classify(err error) error {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return err
+	}
+	if wait, ok := ragclient.RetryDelay(err); ok {
+		return fmt.Errorf("%w: %w", &domain.RateLimitedError{RetryAfter: wait}, err)
+	}
+	if ragclient.IsQuestionBlocked(err) {
+		return fmt.Errorf("%w: %w", domain.ErrQuestionBlocked, err)
+	}
+	if ragclient.IsBudgetExceeded(err) {
+		return fmt.Errorf("%w: %w", domain.ErrBudgetExceeded, err)
 	}
 	switch status.Code(err) {
 	case codes.InvalidArgument:

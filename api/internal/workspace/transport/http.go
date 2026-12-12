@@ -21,6 +21,7 @@ type Handler struct {
 	logger  *slog.Logger
 }
 
+// NewHandler returns the HTTP handler for the workspace routes.
 func NewHandler(service *app.Service, logger *slog.Logger) *Handler {
 	return &Handler{service: service, logger: logger}
 }
@@ -53,6 +54,7 @@ type workspaceResponse struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// newWorkspaceResponse converts a workspace with the caller's role into its JSON shape.
 func newWorkspaceResponse(uw domain.UserWorkspace) workspaceResponse {
 	return workspaceResponse{
 		ID:        uw.Workspace.ID.String(),
@@ -78,6 +80,7 @@ type invitationResponse struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+// newInvitationResponse converts an invitation into its JSON shape.
 func newInvitationResponse(inv domain.Invitation) invitationResponse {
 	return invitationResponse{
 		ID:        inv.ID.String(),
@@ -88,6 +91,7 @@ func newInvitationResponse(inv domain.Invitation) invitationResponse {
 	}
 }
 
+// createWorkspace handles POST /v1/workspaces.
 func (h *Handler) createWorkspace(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name string `json:"name"`
@@ -105,6 +109,7 @@ func (h *Handler) createWorkspace(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, http.StatusCreated, newWorkspaceResponse(workspace))
 }
 
+// listWorkspaces handles GET /v1/workspaces.
 func (h *Handler) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 	workspaces, err := h.service.ListWorkspaces(r.Context(), caller(r))
 	if err != nil {
@@ -119,6 +124,7 @@ func (h *Handler) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"workspaces": response})
 }
 
+// getWorkspace handles GET /v1/workspaces/{id}.
 func (h *Handler) getWorkspace(w http.ResponseWriter, r *http.Request) {
 	workspaceID, ok := pathID(w, r, "workspaceID")
 	if !ok {
@@ -133,6 +139,7 @@ func (h *Handler) getWorkspace(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, http.StatusOK, newWorkspaceResponse(workspace))
 }
 
+// listMembers handles GET .../members.
 func (h *Handler) listMembers(w http.ResponseWriter, r *http.Request) {
 	workspaceID, ok := pathID(w, r, "workspaceID")
 	if !ok {
@@ -158,6 +165,7 @@ func (h *Handler) listMembers(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"members": response})
 }
 
+// changeRole handles PATCH .../members/{userID}.
 func (h *Handler) changeRole(w http.ResponseWriter, r *http.Request) {
 	workspaceID, ok := pathID(w, r, "workspaceID")
 	if !ok {
@@ -182,6 +190,7 @@ func (h *Handler) changeRole(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// removeMember handles DELETE .../members/{userID}.
 func (h *Handler) removeMember(w http.ResponseWriter, r *http.Request) {
 	workspaceID, ok := pathID(w, r, "workspaceID")
 	if !ok {
@@ -199,6 +208,7 @@ func (h *Handler) removeMember(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// invite handles POST .../invitations.
 func (h *Handler) invite(w http.ResponseWriter, r *http.Request) {
 	workspaceID, ok := pathID(w, r, "workspaceID")
 	if !ok {
@@ -228,6 +238,7 @@ func (h *Handler) invite(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// listInvitations handles GET .../invitations.
 func (h *Handler) listInvitations(w http.ResponseWriter, r *http.Request) {
 	workspaceID, ok := pathID(w, r, "workspaceID")
 	if !ok {
@@ -247,6 +258,7 @@ func (h *Handler) listInvitations(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"invitations": response})
 }
 
+// revokeInvitation handles DELETE .../invitations/{id}.
 func (h *Handler) revokeInvitation(w http.ResponseWriter, r *http.Request) {
 	workspaceID, ok := pathID(w, r, "workspaceID")
 	if !ok {
@@ -264,6 +276,7 @@ func (h *Handler) revokeInvitation(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// acceptInvitation handles POST /v1/invitations/accept.
 func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token string `json:"token"`

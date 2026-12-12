@@ -92,21 +92,22 @@ sequenceDiagram
     W->>PG: SELECT document (status, visibility, title, sha256, workspace) + its document_index row
     alt missing or not ready
         W->>Q: delete points of the document
-    else indexed before with the same file, title and embedding model
+    else indexed before with the same file, title, embedding model and index version
         W->>Q: set visibility on its points (sharing changed)
     else needs indexing
         W->>S: GET file
         W->>W: parse (PDF pages, DOCX/Markdown headings) → sections → chunks ≤ 1200 chars, 200 overlap
         W->>GW: POST /v1/embeddings (batches of 32, input_type passage, workspace of the document)
         GW-->>W: vectors (Ollama nomic-embed-text, prefixed "search_document: ")
-        W->>Q: create collection chunks_embed-local if missing, upsert points (id = uuid5(document, chunk)),<br/>delete chunks beyond the new count
+        W->>W: BM25 term weights of the same texts (sparse vectors, no model)
+        W->>Q: create collection chunks_embed-local_hybrid if missing (dense + bm25 with IDF),<br/>upsert points (id = uuid5(document, chunk)), delete chunks beyond the new count
         W->>PG: SELECT document again
         alt deleted or unready meanwhile
             W->>Q: delete points (a stale run never resurrects a document)
         else visibility changed meanwhile
             W->>Q: set visibility
         end
-        W->>PG: UPSERT document_index (indexed, model, sha256, title, chunk count)
+        W->>PG: UPSERT document_index (indexed, model, index version, sha256, title, chunk count)
     end
     W->>R: XACK + XDEL the entry (one MULTI)
     W->>PG: release the lock (end of transaction)
@@ -145,7 +146,8 @@ sequenceDiagram
 
 ### 41. Re-index every document
 
-`rag/src/rag/reindex.py`, run with `make rag-reindex` after changing `RAG_EMBEDDING_MODEL`. It
+`rag/src/rag/reindex.py`, run with `make rag-reindex` after changing `RAG_EMBEDDING_MODEL` or
+the index layout (`INDEX_VERSION`, e.g. hybrid search, ADR 0017). It
 only queues messages; the worker decides per document what to do (flow 39).
 
 ```mermaid
@@ -164,8 +166,8 @@ sequenceDiagram
     end
     RI-->>Op: "queued N documents"
     W->>R: messages arrive (flow 39)
-    alt recorded embedding_model differs from the configured one
-        W->>W: embed again into the new collection chunks_<model>
+    alt recorded embedding_model or index_version differs from the current one
+        W->>W: embed again into the new collection chunks_<model>_hybrid
     else same model and file
         W->>W: only refresh the visibility payload — nothing is embedded again
     end

@@ -21,10 +21,13 @@ const (
 // ProviderConfig is one provider entry in the catalog file. It holds no secret: APIKeyEnv
 // names the environment variable that holds the key.
 type ProviderConfig struct {
-	Name      string `json:"name"`
-	Kind      string `json:"kind"`
-	BaseURL   string `json:"base_url"`
-	APIKeyEnv string `json:"api_key_env"`
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+	BaseURL string `json:"base_url"`
+	// BaseURLEnv optionally names an environment variable that replaces BaseURL, for providers
+	// whose address differs per environment (a rented GPU host, a stand-in server, AWS).
+	BaseURLEnv string `json:"base_url_env"`
+	APIKeyEnv  string `json:"api_key_env"`
 	// External providers run outside Enclave and need the workspace admin's approval.
 	External      bool `json:"external"`
 	SendInputType bool `json:"send_input_type"`
@@ -56,6 +59,16 @@ type Catalog struct {
 	Models    domain.Catalog
 }
 
+// EffectiveBaseURL returns the URL from BaseURLEnv when that variable is set, else BaseURL.
+func (p ProviderConfig) EffectiveBaseURL() string {
+	if p.BaseURLEnv != "" {
+		if url := os.Getenv(p.BaseURLEnv); url != "" {
+			return url
+		}
+	}
+	return p.BaseURL
+}
+
 // LoadCatalog reads and validates the catalog file. Unknown fields are errors, so a typo in
 // the file fails startup instead of being silently ignored.
 func LoadCatalog(path string) (Catalog, error) {
@@ -72,6 +85,8 @@ func LoadCatalog(path string) (Catalog, error) {
 	return newCatalog(file)
 }
 
+// newCatalog validates the parsed catalog file and builds the Catalog, reporting every problem at
+// once.
 func newCatalog(file catalogFile) (Catalog, error) {
 	var errs []error
 	providers := map[string]domain.Provider{}
@@ -132,7 +147,8 @@ func newCatalog(file catalogFile) (Catalog, error) {
 	return Catalog{Providers: file.Providers, Models: models}, nil
 }
 
-// canEmbed: only the OpenAI-format adapter implements embeddings (Anthropic has none).
+// canEmbed reports whether the provider type supports embeddings: only the OpenAI-format adapter
+// implements embeddings (Anthropic has none).
 func canEmbed(providers []ProviderConfig, name string) bool {
 	return slices.ContainsFunc(providers, func(p ProviderConfig) bool { return p.Name == name && p.Kind == KindOpenAI })
 }

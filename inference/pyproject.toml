@@ -1,0 +1,38 @@
+[project]
+name = "enclave-inference"
+version = "0.1.0"
+description = "Benchmark for Enclave's self-hosted model servers (vLLM, or Ollama as a stand-in)"
+requires-python = ">=3.13"
+dependencies = [
+    # Plain HTTP on purpose: the benchmark times the first streamed byte itself, which an SDK
+    # would hide behind its own buffering and retries.
+    "httpx>=0.28",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4",
+    "ruff>=0.12",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+# Same rule sets as rag/ (docs/conventions.md).
+select = ["E", "F", "I", "UP", "B", "N", "D", "SIM", "RUF"]
+ignore = ["D107"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D"]

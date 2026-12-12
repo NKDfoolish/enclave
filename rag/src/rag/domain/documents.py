@@ -30,6 +30,8 @@ class IndexState:
     embedding_model: str
     content_sha256: bytes | None
     indexed_title: str | None
+    # The vector layout it was written with (rag.infra.vectors.INDEX_VERSION).
+    index_version: int
 
 
 class ParseError(Exception):
@@ -46,3 +48,26 @@ class GatewayError(Exception):
     def __init__(self, message: str, retryable: bool):
         super().__init__(message)
         self.retryable = retryable
+
+
+class RateLimitedError(GatewayError):
+    """The workspace used up its model-call budget; a call after retry_after_s may succeed.
+
+    Kept apart from other gateway failures so the caller can say "wait N seconds" instead of
+    "unavailable".
+    """
+
+    def __init__(self, message: str, retry_after_s: int):
+        super().__init__(message, retryable=True)
+        self.retry_after_s = retry_after_s
+
+
+class BudgetExceededError(GatewayError):
+    """The workspace used up its monthly AI budget and the model has no free route.
+
+    Retryable for the ingestion worker (the next month or a higher cap lets it through); an
+    answer reports it to the member instead.
+    """
+
+    def __init__(self, message: str):
+        super().__init__(message, retryable=True)

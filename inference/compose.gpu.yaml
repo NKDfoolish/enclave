@@ -1,0 +1,60 @@
+# Self-hosted models for Part 5, run on a rented NVIDIA GPU host (not on the laptop).
+# Runbook: inference/README.md. Both servers speak the OpenAI API, so the gateway reaches them
+# with its existing OpenAI-format adapter (providers vllm-chat and vllm-embed in
+# gateway/catalog.json).
+#
+#   VLLM_API_KEY=... docker compose -f inference/compose.gpu.yaml up -d
+#
+# Ports are bound to 127.0.0.1 only: the laptop reaches them through an SSH tunnel, so the
+# model servers are never exposed to the internet.
+
+x-vllm: &vllm
+  # Check the current tag on Docker Hub before a run and record it with the results.
+  image: vllm/vllm-openai:${VLLM_IMAGE_TAG:-v0.18.0}
+  ipc: host # PyTorch workers share tensors through /dev/shm
+  restart: unless-stopped
+  environment:
+    HF_HOME: /models
+  volumes:
+    - models:/models # downloaded weights survive container restarts
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+
+services:
+  vllm-chat:
+    <<: *vllm
+    ports: ["127.0.0.1:8000:8000"]
+    command:
+      - --model=${VLLM_CHAT_MODEL:-Qwen/Qwen2.5-3B-Instruct}
+      # The gateway asks for "enclave-chat" whatever weights are loaded, so swapping the model
+      # (or a quantized variant) needs no catalog change.
+      - --served-model-name=enclave-chat
+      - --api-key=${VLLM_API_KEY:?set VLLM_API_KEY}
+      # RAG prompts are ~3k tokens of sources plus up to 4k tokens of answer.
+      - --max-model-len=16384
+      # Share one GPU with the embedding server: this one gets 55% of its memory. What is
+      # left after the weights becomes KV cache, which decides how many requests fit at once.
+      - --gpu-memory-utilization=0.55
+      # The system prompt is identical on every RAG call; its KV cache is computed once.
+      - --enable-prefix-caching
+      - --max-num-seqs=64
+
+  vllm-embed:
+    <<: *vllm
+    ports: ["127.0.0.1:8001:8000"]
+    command:
+      - --model=${VLLM_EMBED_MODEL:-BAAI/bge-m3}
+      - --served-model-name=enclave-embed
+      - --api-key=${VLLM_API_KEY:?set VLLM_API_KEY}
+      # Load the model as an encoder that returns vectors (/v1/embeddings), not a generator.
+      - --runner=pooling
+      - --max-model-len=8192
+      - --gpu-memory-utilization=0.25
+
+volumes:
+  models:

@@ -50,6 +50,22 @@ type RevocationStore interface {
 	MarkRefreshUsed(ctx context.Context, tokenID string, usedAt time.Time, ttl time.Duration) (firstUse bool, firstUsedAt time.Time, err error)
 }
 
+// LoginThrottle counts failed logins in Redis, per account and client address and per client
+// address, so password guessing gets a handful of tries per window instead of thousands.
+type LoginThrottle interface {
+	// RetryAfter returns how long until a login for key may be tried again; zero when allowed.
+	RetryAfter(ctx context.Context, key LoginKey) (time.Duration, error)
+	RecordFailure(ctx context.Context, key LoginKey) error
+	// ClearFailures forgets the account's failures after a successful login.
+	ClearFailures(ctx context.Context, key LoginKey) error
+}
+
+// LoginKey is who is trying to log in: the normalized e-mail address and the client address.
+type LoginKey struct {
+	Email    string
+	ClientIP string
+}
+
 type TokenConfig struct {
 	SigningKey ed25519.PrivateKey
 	AccessTTL  time.Duration
@@ -59,16 +75,19 @@ type TokenConfig struct {
 type Service struct {
 	users       Repository
 	revocations RevocationStore
+	throttle    LoginThrottle
 	signingKey  ed25519.PrivateKey
 	accessTTL   time.Duration
 	refreshTTL  time.Duration
 	now         func() time.Time
 }
 
-func NewService(users Repository, revocations RevocationStore, tokens TokenConfig) *Service {
+// NewService builds the identity service.
+func NewService(users Repository, revocations RevocationStore, throttle LoginThrottle, tokens TokenConfig) *Service {
 	return &Service{
 		users:       users,
 		revocations: revocations,
+		throttle:    throttle,
 		signingKey:  tokens.SigningKey,
 		accessTTL:   tokens.AccessTTL,
 		refreshTTL:  tokens.RefreshTTL,
@@ -82,6 +101,7 @@ type RegisterInput struct {
 	Password    string
 }
 
+// Register creates a user with a hashed password, or returns ErrEmailTaken.
 func (s *Service) Register(ctx context.Context, in RegisterInput) (domain.User, error) {
 	address, ok := email.Normalize(in.Email)
 	if !ok {
@@ -113,28 +133,35 @@ var dummyPasswordHash = sync.OnceValue(func() string {
 	return hashPassword("dummy password used only to equalise login timing")
 })
 
-// Login checks the password and starts a new login family.
-func (s *Service) Login(ctx context.Context, rawEmail, password string) (domain.User, TokenPair, error) {
+// Login checks the password and starts a new login family. After too many failures from the
+// same client it returns *domain.TooManyAttemptsError without checking the password at all.
+func (s *Service) Login(ctx context.Context, rawEmail, password, clientIP string) (domain.User, TokenPair, error) {
 	address, ok := email.Normalize(rawEmail)
 	if !ok {
 		return domain.User{}, TokenPair{}, domain.ErrInvalidCredentials
 	}
+	key := LoginKey{Email: address, ClientIP: clientIP}
+	// Checked before the password: a blocked guesser also costs no argon2 hashing.
+	wait, err := s.throttle.RetryAfter(ctx, key)
+	if err != nil {
+		return domain.User{}, TokenPair{}, fmt.Errorf("check login throttle: %w", err)
+	}
+	if wait > 0 {
+		return domain.User{}, TokenPair{}, &domain.TooManyAttemptsError{RetryAfter: wait}
+	}
 
-	user, err := s.users.UserByEmail(ctx, address)
-	if errors.Is(err, domain.ErrNotFound) {
-		_, _ = verifyPassword(password, dummyPasswordHash())
-		return domain.User{}, TokenPair{}, domain.ErrInvalidCredentials
+	user, err := s.checkPassword(ctx, address, password)
+	if errors.Is(err, domain.ErrInvalidCredentials) {
+		if err := s.throttle.RecordFailure(ctx, key); err != nil {
+			return domain.User{}, TokenPair{}, fmt.Errorf("record failed login: %w", err)
+		}
+		return domain.User{}, TokenPair{}, err
 	}
 	if err != nil {
-		return domain.User{}, TokenPair{}, fmt.Errorf("load user: %w", err)
+		return domain.User{}, TokenPair{}, err
 	}
-
-	matches, err := verifyPassword(password, user.PasswordHash)
-	if err != nil {
-		return domain.User{}, TokenPair{}, fmt.Errorf("verify password for user %s: %w", user.ID, err)
-	}
-	if !matches {
-		return domain.User{}, TokenPair{}, domain.ErrInvalidCredentials
+	if err := s.throttle.ClearFailures(ctx, key); err != nil {
+		return domain.User{}, TokenPair{}, fmt.Errorf("clear failed logins: %w", err)
 	}
 
 	tokens, err := s.issueTokenPair(user.ID, user.Email, uuid.NewString())
@@ -142,6 +169,28 @@ func (s *Service) Login(ctx context.Context, rawEmail, password string) (domain.
 		return domain.User{}, TokenPair{}, err
 	}
 	return user, tokens, nil
+}
+
+// checkPassword returns the user whose password matches, or domain.ErrInvalidCredentials. An
+// unknown address takes as long as a wrong password, so timing does not reveal accounts.
+func (s *Service) checkPassword(ctx context.Context, address, password string) (domain.User, error) {
+	user, err := s.users.UserByEmail(ctx, address)
+	if errors.Is(err, domain.ErrNotFound) {
+		_, _ = verifyPassword(password, dummyPasswordHash())
+		return domain.User{}, domain.ErrInvalidCredentials
+	}
+	if err != nil {
+		return domain.User{}, fmt.Errorf("load user: %w", err)
+	}
+
+	matches, err := verifyPassword(password, user.PasswordHash)
+	if err != nil {
+		return domain.User{}, fmt.Errorf("verify password for user %s: %w", user.ID, err)
+	}
+	if !matches {
+		return domain.User{}, domain.ErrInvalidCredentials
+	}
+	return user, nil
 }
 
 // Authenticate verifies an access token. It needs no database query: the signature proves
@@ -236,6 +285,7 @@ func remainingLifetime(claims tokenClaims, now time.Time) time.Duration {
 	return remaining
 }
 
+// invalidInput wraps ErrInvalidInput with a message safe to show the client.
 func invalidInput(message string) error {
 	return fmt.Errorf("%w: %s", domain.ErrInvalidInput, message)
 }

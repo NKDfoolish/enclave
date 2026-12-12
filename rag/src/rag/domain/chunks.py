@@ -31,15 +31,21 @@ class Section:
 
 @dataclass(frozen=True)
 class Chunk:
+    """A piece of a document small enough to embed and quote."""
+
     index: int
     text: str
     page: int
     heading: str
+    # Set at indexing when the text addresses an AI reader with instructions
+    # (rag.domain.injection). Such chunks stay in the index, for counting, but are never searched.
+    suspected_injection: bool = False
 
 
 def chunk_sections(
     sections: list[Section], max_chars: int = MAX_CHARS, overlap_chars: int = OVERLAP_CHARS
 ) -> list[Chunk]:
+    """Split sections into chunks of at most max_chars, overlapping by about overlap_chars."""
     chunks: list[Chunk] = []
     for section in sections:
         for text in _pack(_units(section.text, max_chars), max_chars, overlap_chars):
@@ -48,15 +54,20 @@ def chunk_sections(
 
 
 def embedding_text(title: str, chunk: Chunk) -> str:
-    """The text that is embedded: the passage with its document title and heading in front,
-    so a passage like "It takes 14 days." is still found by "refund period"."""
+    """Return the text to embed: the passage with its document title and heading in front.
+
+    The context means a passage like "It takes 14 days." is still found by "refund period".
+    """
     context = " > ".join(part for part in (title, chunk.heading) if part)
     return f"{context}\n\n{chunk.text}" if context else chunk.text
 
 
 def _units(text: str, max_chars: int) -> list[str]:
-    """Paragraphs with whitespace collapsed; any paragraph longer than max_chars is split into
-    sentences, and any sentence still too long into words."""
+    """Split text into units no longer than max_chars.
+
+    Units are paragraphs with whitespace collapsed; a paragraph longer than max_chars is split
+    into sentences, and a sentence still too long into words.
+    """
     units: list[str] = []
     for paragraph in _PARAGRAPH_BREAK.split(text):
         paragraph = _WHITESPACE.sub(" ", paragraph).strip()
@@ -71,6 +82,7 @@ def _units(text: str, max_chars: int) -> list[str]:
 
 
 def _split_words(text: str, max_chars: int) -> list[str]:
+    """Split text at spaces into pieces of at most max_chars."""
     if len(text) <= max_chars:
         return [text]
     pieces, current = [], ""
@@ -90,15 +102,18 @@ def _split_words(text: str, max_chars: int) -> list[str]:
 
 
 def _pack(units: list[str], max_chars: int, overlap_chars: int) -> list[str]:
-    """Greedily fills chunks with whole units. A new chunk starts with the previous chunk's
-    last units, up to overlap_chars, when they leave room for new text."""
+    """Fill chunks greedily with whole units.
+
+    A new chunk starts with the previous chunk's last units, up to overlap_chars, when they
+    leave room for new text.
+    """
     chunks: list[str] = []
     current: list[str] = []
     for unit in units:
-        if current and _length(current + [unit]) > max_chars:
+        if current and _length([*current, unit]) > max_chars:
             chunks.append(" ".join(current))
             current = _overlap(current, overlap_chars)
-            if _length(current + [unit]) > max_chars:
+            if _length([*current, unit]) > max_chars:
                 current = []
         current.append(unit)
     if current:
@@ -107,13 +122,15 @@ def _pack(units: list[str], max_chars: int, overlap_chars: int) -> list[str]:
 
 
 def _overlap(units: list[str], overlap_chars: int) -> list[str]:
+    """Return the trailing units that fit in overlap_chars, to start the next chunk."""
     kept: list[str] = []
     for unit in reversed(units):
-        if _length([unit] + kept) > overlap_chars:
+        if _length([unit, *kept]) > overlap_chars:
             break
         kept.insert(0, unit)
     return kept
 
 
 def _length(units: list[str]) -> int:
+    """Return the length of units joined by single spaces."""
     return sum(len(unit) for unit in units) + max(len(units) - 1, 0)

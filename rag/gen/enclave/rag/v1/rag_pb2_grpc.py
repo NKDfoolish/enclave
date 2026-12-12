@@ -11,6 +11,11 @@ class RagServiceStub(object):
     The Core API calls it after checking the user's membership; it passes the workspace and the
     document visibilities the user may read. The RAG service never decides access by itself: it
     filters by these values and re-checks every retrieved document against Postgres.
+
+    Failures are gRPC status codes: INVALID_ARGUMENT (a bad request), NOT_FOUND (DocumentText),
+    FAILED_PRECONDITION (a workspace setting blocks the model call, or a file cannot be read),
+    RESOURCE_EXHAUSTED (the workspace hit the LLM Gateway's rate limit; a google.rpc.RetryInfo
+    detail says how long to wait) and UNAVAILABLE (try again later).
     """
 
     def __init__(self, channel):
@@ -29,6 +34,16 @@ class RagServiceStub(object):
                 request_serializer=enclave_dot_rag_dot_v1_dot_rag__pb2.AnswerRequest.SerializeToString,
                 response_deserializer=enclave_dot_rag_dot_v1_dot_rag__pb2.AnswerResponse.FromString,
                 _registered_method=True)
+        self.Search = channel.unary_unary(
+                '/enclave.rag.v1.RagService/Search',
+                request_serializer=enclave_dot_rag_dot_v1_dot_rag__pb2.SearchRequest.SerializeToString,
+                response_deserializer=enclave_dot_rag_dot_v1_dot_rag__pb2.SearchResponse.FromString,
+                _registered_method=True)
+        self.DocumentText = channel.unary_unary(
+                '/enclave.rag.v1.RagService/DocumentText',
+                request_serializer=enclave_dot_rag_dot_v1_dot_rag__pb2.DocumentTextRequest.SerializeToString,
+                response_deserializer=enclave_dot_rag_dot_v1_dot_rag__pb2.DocumentTextResponse.FromString,
+                _registered_method=True)
 
 
 class RagServiceServicer(object):
@@ -37,6 +52,11 @@ class RagServiceServicer(object):
     The Core API calls it after checking the user's membership; it passes the workspace and the
     document visibilities the user may read. The RAG service never decides access by itself: it
     filters by these values and re-checks every retrieved document against Postgres.
+
+    Failures are gRPC status codes: INVALID_ARGUMENT (a bad request), NOT_FOUND (DocumentText),
+    FAILED_PRECONDITION (a workspace setting blocks the model call, or a file cannot be read),
+    RESOURCE_EXHAUSTED (the workspace hit the LLM Gateway's rate limit; a google.rpc.RetryInfo
+    detail says how long to wait) and UNAVAILABLE (try again later).
     """
 
     def Ping(self, request, context):
@@ -48,7 +68,27 @@ class RagServiceServicer(object):
 
     def Answer(self, request, context):
         """Answer streams an answer: first the sources found, then the text as the model writes it,
-        then which sources the answer cited.
+        then which sources the answer cited. A question the safety model refuses ends with
+        INVALID_ARGUMENT and a google.rpc.ErrorInfo detail with reason "QUESTION_BLOCKED" (domain
+        "rag.enclave", metadata "risk"); a safety model that cannot be reached gives UNAVAILABLE.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def Search(self, request, context):
+        """Search returns the passages most relevant to a query, after the same visibility filter and
+        Postgres re-check as Answer, without calling a chat model. Used by the MCP server's
+        search_documents tool.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def DocumentText(self, request, context):
+        """DocumentText returns a document's extracted text as sections (one per PDF page or heading).
+        The Core API has already checked that the caller may read the document; the RAG service
+        checks again that it belongs to the workspace, has an allowed visibility and is ready.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -67,6 +107,16 @@ def add_RagServiceServicer_to_server(servicer, server):
                     request_deserializer=enclave_dot_rag_dot_v1_dot_rag__pb2.AnswerRequest.FromString,
                     response_serializer=enclave_dot_rag_dot_v1_dot_rag__pb2.AnswerResponse.SerializeToString,
             ),
+            'Search': grpc.unary_unary_rpc_method_handler(
+                    servicer.Search,
+                    request_deserializer=enclave_dot_rag_dot_v1_dot_rag__pb2.SearchRequest.FromString,
+                    response_serializer=enclave_dot_rag_dot_v1_dot_rag__pb2.SearchResponse.SerializeToString,
+            ),
+            'DocumentText': grpc.unary_unary_rpc_method_handler(
+                    servicer.DocumentText,
+                    request_deserializer=enclave_dot_rag_dot_v1_dot_rag__pb2.DocumentTextRequest.FromString,
+                    response_serializer=enclave_dot_rag_dot_v1_dot_rag__pb2.DocumentTextResponse.SerializeToString,
+            ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
             'enclave.rag.v1.RagService', rpc_method_handlers)
@@ -81,6 +131,11 @@ class RagService(object):
     The Core API calls it after checking the user's membership; it passes the workspace and the
     document visibilities the user may read. The RAG service never decides access by itself: it
     filters by these values and re-checks every retrieved document against Postgres.
+
+    Failures are gRPC status codes: INVALID_ARGUMENT (a bad request), NOT_FOUND (DocumentText),
+    FAILED_PRECONDITION (a workspace setting blocks the model call, or a file cannot be read),
+    RESOURCE_EXHAUSTED (the workspace hit the LLM Gateway's rate limit; a google.rpc.RetryInfo
+    detail says how long to wait) and UNAVAILABLE (try again later).
     """
 
     @staticmethod
@@ -127,6 +182,60 @@ class RagService(object):
             '/enclave.rag.v1.RagService/Answer',
             enclave_dot_rag_dot_v1_dot_rag__pb2.AnswerRequest.SerializeToString,
             enclave_dot_rag_dot_v1_dot_rag__pb2.AnswerResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Search(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/enclave.rag.v1.RagService/Search',
+            enclave_dot_rag_dot_v1_dot_rag__pb2.SearchRequest.SerializeToString,
+            enclave_dot_rag_dot_v1_dot_rag__pb2.SearchResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def DocumentText(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/enclave.rag.v1.RagService/DocumentText',
+            enclave_dot_rag_dot_v1_dot_rag__pb2.DocumentTextRequest.SerializeToString,
+            enclave_dot_rag_dot_v1_dot_rag__pb2.DocumentTextResponse.FromString,
             options,
             channel_credentials,
             insecure,

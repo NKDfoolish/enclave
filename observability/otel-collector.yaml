@@ -1,0 +1,39 @@
+# OpenTelemetry Collector: every service sends its spans here (OTLP), and the collector
+# forwards them to Jaeger. Services never talk to Jaeger directly, so the trace backend can be
+# swapped (Tempo, a vendor) by changing this file only.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Refuse data before the collector runs out of memory, instead of crashing.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 400
+  # Defence in depth: services already keep content out of spans, but HTTP instrumentation can
+  # record a URL's query string, which may hold a search query. Strip it before storage.
+  transform/scrub:
+    trace_statements:
+      - context: span
+        statements:
+          - delete_key(attributes, "url.query")
+          - replace_pattern(attributes["url.full"], "\\?.*$", "")
+          - delete_key(attributes, "http.request.header.authorization")
+  batch: {}
+
+exporters:
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/scrub, batch]
+      exporters: [otlp/jaeger]

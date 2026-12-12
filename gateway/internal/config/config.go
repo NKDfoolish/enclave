@@ -16,7 +16,9 @@ const minServiceTokenLength = 16
 
 type Config struct {
 	// HTTPAddr is where the gateway listens, e.g. ":8090". Only internal services reach it.
-	HTTPAddr        string
+	HTTPAddr string
+	// MetricsAddr serves Prometheus metrics on a listener of its own, e.g. "127.0.0.1:9102".
+	MetricsAddr     string
 	ShutdownTimeout time.Duration
 	DatabaseURL     string
 	RedisURL        string
@@ -31,13 +33,17 @@ type Config struct {
 	FirstTokenTimeout time.Duration
 	// RequestTimeout bounds a whole request, fallbacks included.
 	RequestTimeout time.Duration
+	// EmbeddingCacheTTL is how long a computed embedding is reused; 0 turns the cache off.
+	EmbeddingCacheTTL time.Duration
 }
 
+// Load reads the gateway config from the environment and reports every invalid setting at once.
 func Load() (Config, error) {
 	var r env.Reader
 
 	cfg := Config{
 		HTTPAddr:           r.String("GATEWAY_HTTP_ADDR", ":8090"),
+		MetricsAddr:        r.String("GATEWAY_METRICS_ADDR", "127.0.0.1:9102"),
 		ShutdownTimeout:    r.Duration("GATEWAY_SHUTDOWN_TIMEOUT", 10*time.Second),
 		DatabaseURL:        r.Required("DATABASE_URL"),
 		RedisURL:           r.Required("REDIS_URL"),
@@ -47,6 +53,7 @@ func Load() (Config, error) {
 		RateLimitBurst:     r.Int("GATEWAY_RATE_LIMIT_BURST", 20),
 		FirstTokenTimeout:  r.Duration("GATEWAY_FIRST_TOKEN_TIMEOUT", 30*time.Second),
 		RequestTimeout:     r.Duration("GATEWAY_REQUEST_TIMEOUT", 5*time.Minute),
+		EmbeddingCacheTTL:  r.Duration("GATEWAY_EMBEDDING_CACHE_TTL", 7*24*time.Hour),
 	}
 
 	if cfg.ShutdownTimeout <= 0 {
@@ -54,6 +61,9 @@ func Load() (Config, error) {
 	}
 	if cfg.RateLimitPerMinute <= 0 || cfg.RateLimitBurst <= 0 {
 		r.Fail(errors.New("GATEWAY_RATE_LIMIT_PER_MINUTE and GATEWAY_RATE_LIMIT_BURST must be positive"))
+	}
+	if cfg.EmbeddingCacheTTL < 0 {
+		r.Fail(errors.New("GATEWAY_EMBEDDING_CACHE_TTL must not be negative"))
 	}
 	if cfg.FirstTokenTimeout <= 0 || cfg.RequestTimeout <= cfg.FirstTokenTimeout {
 		r.Fail(errors.New("GATEWAY_FIRST_TOKEN_TIMEOUT must be positive and shorter than GATEWAY_REQUEST_TIMEOUT"))

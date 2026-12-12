@@ -22,6 +22,7 @@ type Handler struct {
 	logger  *slog.Logger
 }
 
+// NewHandler returns the HTTP handler for the document routes.
 func NewHandler(service *app.Service, logger *slog.Logger) *Handler {
 	return &Handler{service: service, logger: logger}
 }
@@ -60,6 +61,7 @@ type documentResponse struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// newDocumentResponse converts a document into its JSON shape.
 func newDocumentResponse(d domain.Document) documentResponse {
 	return documentResponse{
 		ID:            d.ID.String(),
@@ -84,6 +86,7 @@ type uploadResponse struct {
 	ExpiresAt time.Time         `json:"expires_at"`
 }
 
+// createUpload handles POST .../documents: create a pending document and a presigned upload URL.
 func (h *Handler) createUpload(w http.ResponseWriter, r *http.Request) {
 	workspaceID, ok := pathID(w, r, "workspaceID")
 	if !ok {
@@ -119,6 +122,7 @@ func (h *Handler) createUpload(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// completeUpload handles POST .../documents/{id}/complete after the browser has uploaded the file.
 func (h *Handler) completeUpload(w http.ResponseWriter, r *http.Request) {
 	workspaceID, documentID, ok := pathIDs(w, r)
 	if !ok {
@@ -133,6 +137,7 @@ func (h *Handler) completeUpload(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, http.StatusAccepted, newDocumentResponse(doc))
 }
 
+// list handles GET .../documents with optional filters and a cursor.
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	workspaceID, ok := pathID(w, r, "workspaceID")
 	if !ok {
@@ -144,7 +149,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	page, err := h.service.List(r.Context(), caller(r), workspaceID, r.URL.Query().Get("cursor"), limit)
+	page, err := h.service.ListDocuments(r.Context(), caller(r), workspaceID, r.URL.Query().Get("cursor"), limit)
 	if err != nil {
 		h.writeError(w, r, err)
 		return
@@ -159,12 +164,13 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// get handles GET .../documents/{id}, with a presigned download URL when ready.
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	workspaceID, documentID, ok := pathIDs(w, r)
 	if !ok {
 		return
 	}
-	doc, err := h.service.Get(r.Context(), caller(r), workspaceID, documentID)
+	doc, err := h.service.GetDocument(r.Context(), caller(r), workspaceID, documentID)
 	if err != nil {
 		h.writeError(w, r, err)
 		return
@@ -188,6 +194,7 @@ func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, url, http.StatusFound)
 }
 
+// update handles PATCH .../documents/{id}: change title or visibility.
 func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	workspaceID, documentID, ok := pathIDs(w, r)
 	if !ok {
@@ -202,7 +209,7 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	doc, err := h.service.Update(r.Context(), caller(r), workspaceID, documentID, app.UpdateInput{
+	doc, err := h.service.UpdateDocument(r.Context(), caller(r), workspaceID, documentID, app.UpdateInput{
 		Title:      body.Title,
 		Visibility: body.Visibility,
 	})
@@ -213,12 +220,13 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, http.StatusOK, newDocumentResponse(doc))
 }
 
+// delete handles DELETE .../documents/{id}.
 func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 	workspaceID, documentID, ok := pathIDs(w, r)
 	if !ok {
 		return
 	}
-	if err := h.service.Delete(r.Context(), caller(r), workspaceID, documentID); err != nil {
+	if err := h.service.DeleteDocument(r.Context(), caller(r), workspaceID, documentID); err != nil {
 		h.writeError(w, r, err)
 		return
 	}
@@ -241,6 +249,8 @@ func pathID(w http.ResponseWriter, r *http.Request, name string) (uuid.UUID, boo
 	return id, true
 }
 
+// pathIDs parses the workspace and document IDs from the path; on failure it writes 404 and returns
+// ok false.
 func pathIDs(w http.ResponseWriter, r *http.Request) (workspaceID, documentID uuid.UUID, ok bool) {
 	if workspaceID, ok = pathID(w, r, "workspaceID"); !ok {
 		return
@@ -249,6 +259,7 @@ func pathIDs(w http.ResponseWriter, r *http.Request) (workspaceID, documentID uu
 	return
 }
 
+// optionalInt parses s as an int, treating an empty string as 0.
 func optionalInt(s string) (int, error) {
 	if s == "" {
 		return 0, nil

@@ -43,7 +43,7 @@ Rules:
 |---|---|
 | Core API, LLM Gateway, MCP server | Go, separate services |
 | RAG pipeline | Python, docling or unstructured, Ragas |
-| Agent and decision routing | Python, LangGraph, Jev (optional, integrated after a working baseline) |
+| Agent | Python, LangGraph |
 | Self-hosted inference | Python, vLLM; Ollama for local development |
 | Data | Postgres for application data; Qdrant for embeddings and vector search |
 | Rate limiting and background jobs | Redis |
@@ -131,7 +131,7 @@ Allow fallback only to workspace-approved providers and before streaming output 
 - [ ] At least two providers stream through the gateway; embeddings work through a supported provider.
 - [ ] Test timeout, cancellation, and approved fallback; record gateway latency with k6.
 
-Start with simple routing rules and record their performance. Optional Jev integration comes in Part 8, after the agent also works without it.
+Start with simple routing rules and record their performance.
 
 **Detail when implementing:**
 
@@ -200,35 +200,14 @@ Filter documents by current permissions before model calls. Track embedding mode
 - [ ] Demo “Find the relevant policies, summarize the differences, and prepare a response for review” under the caller's permissions.
 - [ ] Restarting a task resumes safely; a persisted action is not duplicated and changed inputs require fresh approval.
 
-Save a fixed evaluation set and baseline results without Jev: task success, answer quality, latency, model calls, and total cost. Keep this version runnable for comparison.
+Save a fixed evaluation set and baseline results: task success, answer quality, latency, model calls, and total cost. Keep this version runnable so later changes can be compared against it.
 
 **Detail when implementing:**
 
 - Task execution, approval/rejection, changed inputs, and cancellation.
 - Crash/resume, duplicate-action prevention, permission rechecks, and exhausted limits.
 
-### Part 8 (optional): Integrate and evaluate Jev
-
-**Goal:** Learn Jev through a real integration and measure what changes. This part is optional and does not block v1.0; do it if Jev access is available when you get here, otherwise skip it.
-
-**Build:** Check Jev access and its API contract when starting this part, then add a switchable decision layer. First use Jev to choose between workspace-approved models; evaluate that change before adding tool selection from the caller's permitted tools. Keep the existing decision path as a fallback for errors or low confidence.
-
-Only send context permitted by the workspace's data-sharing policy. Authorization, mandatory approvals, and step/cost limits remain enforced by code.
-
-**Learn:** Typed decisions, confidence thresholds, fallback behavior, and controlled comparisons.
-
-**Done when:**
-
-- [ ] The same workflow runs with Jev off and on. Test provider failure and fallback as well as successful decisions.
-- [ ] Compare baseline, Jev model routing, and Jev routing plus tool selection on the same held-out tasks, documents, permissions, and model versions. Tune on separate examples and repeat runs to capture variation.
-- [ ] Record task success, answer quality, latency, strong-model calls, fallback rate, and total cost including Jev and retries. Explain where Jev helps, adds overhead, or makes results worse; improvements are not assumed.
-
-**Detail when implementing:**
-
-- Baseline/Jev switching, low-confidence decisions, provider errors, and fallback.
-- Validate selected models/tools against allowed choices and record comparable before/after runs.
-
-### Part 9: Deploy and finish v1.0
+### Part 8: Deploy and finish v1.0
 
 **Build:** Terraform for private S3 storage, RDS, ECS Fargate services, and ElastiCache. Specify persistent storage/backups for Qdrant and separate GPU compute for vLLM. Add CI/CD, HTTPS, secrets, audit events, OpenTelemetry traces, Prometheus/Grafana metrics, and a cost budget.
 
@@ -255,7 +234,8 @@ These are optional learning directions, not extra v1.0 requirements. Choose one 
 - **Multimodal document retrieval:** Search tables, charts, scans, and page images using ColPali/ColQwen and Qdrant multivectors. Learn visual embeddings and late interaction; compare retrieval quality, latency, and index size with text/OCR retrieval. [Reference](https://qdrant.tech/documentation/advanced-tutorials/pdf-retrieval-at-scale/)
 - **AI security and finer authorization:** Add adversarial document/tool tests and department, folder, or selected-client-group access. Explore ReBAC with OpenFGA and scoped MCP authorization. Learn threat modeling and relationship-based permissions; test leakage, revocation, and unauthorized actions. Basic security remains required in v1.0. [OpenFGA](https://openfga.dev/), [MCP security](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/specification/2026-07-28/basic/authorization/security-considerations.mdx)
 - **Inference performance engineering:** Profile vLLM batching, KV cache, quantization, and scheduling; explore multi-GPU serving or separate prefill/decode only when justified. Learn GPU serving and capacity planning; measure first-token latency, throughput, quality, and cost within a fixed GPU budget. [Reference](https://docs.vllm.ai/en/v0.20.0/features/disagg_prefill/)
-- **AI observability:** Extend OpenTelemetry traces across retrieval, Jev decisions, tool calls, and generation, and connect them to evaluation results. Learn how to locate quality and performance failures without exposing document content in telemetry. [Reference](https://github.com/open-telemetry/semantic-conventions-genai)
+- **AI observability:** Extend OpenTelemetry traces across retrieval, routing decisions, tool calls, and generation, and connect them to evaluation results. Learn how to locate quality and performance failures without exposing document content in telemetry. [Reference](https://github.com/open-telemetry/semantic-conventions-genai)
+- **Learned model and tool routing:** Replace the rule-based model routing and the agent's tool choice with a typed decision model (for example TypeSafe's Jev, through OpenRouter's Decisions API) behind a switch, keeping the rules as fallback. Compare both on the same held-out tasks for task success, latency, strong-model calls and total cost. Only send context the workspace's data-sharing policy allows; authorization, approvals and limits stay in code.
 - **Encrypted search and E2EE:** Start with the optional Rust HNSW exercise, then a standalone Path ORAM prototype and Compass-inspired search experiments. Define the threat model first; benchmark recall, latency, bandwidth, and client memory. E2EE requires revisiting ingestion, retrieval, generation, and key management, not only swapping Qdrant. An ORAM search prototype alone does not make the workspace E2EE. [Reference](https://www.usenix.org/conference/osdi25/presentation/zhu-jinhao)
 
 Possible learning paths:
@@ -266,7 +246,7 @@ Possible learning paths:
 
 ## 7. Version 1.0 is complete when
 
-A business can maintain a private document library, share selected documents with its clients, and offer Q&A and agent workflows with citations and enforced permissions. Parts 0–7 and 9 are complete, including the gateway, RAG, self-hosted inference, MCP, the agent, and deployment. Part 8 (Jev integration and evaluation) is optional; if done, enabling it by default depends on the measured results. Stretch goals and the Rust exercise are optional. The same application supports another business without domain-specific code changes.
+A business can maintain a private document library, share selected documents with its clients, and offer Q&A and agent workflows with citations and enforced permissions. Parts 0–8 are complete, including the gateway, RAG, self-hosted inference, MCP, the agent, and deployment. Stretch goals and the Rust exercise are optional. The same application supports another business without domain-specific code changes.
 
 ## 8. Architecture diagrams
 
@@ -302,16 +282,13 @@ flowchart TB
     end
 
     PROVIDERS["Model Providers<br/>[External System]<br/>OpenAI / Anthropic"]
-    JEV["Jev<br/>[External System]<br/>Model and tool selection"]
 
     USER -->|"Uses"| WEB
     MCPC -->|"Authenticated tool calls · MCP"| MCP
     GW -->|"Approved provider calls · HTTPS"| PROVIDERS
-    GW -.->|"Select model · HTTPS"| JEV
-    AGENT -.->|"Select tool · HTTPS"| JEV
 ```
 
-Dashed lines show optional Jev decision calls, added in Part 8 after the baseline works. Jev never controls authorization or mandatory approvals. Ollama connects to the gateway as a provider during local development. The ingestion worker appears in the data view below.
+Ollama connects to the gateway as a provider during local development. The ingestion worker appears in the data view below.
 
 ### 8.2 C4 container view: data stores
 

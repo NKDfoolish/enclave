@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"enclave/api/internal/auditlog"
 	"enclave/api/internal/authn"
 	"enclave/api/internal/document/domain"
 	workspacedomain "enclave/api/internal/workspace/domain"
@@ -42,22 +43,23 @@ type ObjectStore interface {
 	PresignDownload(ctx context.Context, key, filename, contentType string, ttl time.Duration) (string, error)
 	Size(ctx context.Context, key string) (int64, error)
 	Open(ctx context.Context, key string) (io.ReadCloser, error)
+	Put(ctx context.Context, key, contentType string, content []byte) error
 	Delete(ctx context.Context, key string) error
 }
 
 // Repository stores document metadata. Methods that take an outbox.Job write it in the same
 // transaction as the change, so follow-up work is never lost.
 type Repository interface {
-	Create(ctx context.Context, doc domain.Document) (domain.Document, error)
-	Get(ctx context.Context, workspaceID, documentID uuid.UUID) (domain.Document, error)
-	GetByID(ctx context.Context, documentID uuid.UUID) (domain.Document, error)
-	List(ctx context.Context, query ListQuery) ([]domain.Document, error)
-	UpdateDetails(ctx context.Context, workspaceID, documentID uuid.UUID, title string, visibility domain.Visibility, syncIndex outbox.Job) (domain.Document, error)
+	CreateDocument(ctx context.Context, doc domain.Document) (domain.Document, error)
+	Document(ctx context.Context, workspaceID, documentID uuid.UUID) (domain.Document, error)
+	DocumentByID(ctx context.Context, documentID uuid.UUID) (domain.Document, error)
+	Documents(ctx context.Context, query ListQuery) ([]domain.Document, error)
+	UpdateDetails(ctx context.Context, workspaceID, documentID uuid.UUID, title string, visibility domain.Visibility, syncIndex, audit outbox.Job) (domain.Document, error)
 	MarkProcessing(ctx context.Context, workspaceID, documentID uuid.UUID, validate outbox.Job) error
 	MarkReady(ctx context.Context, documentID uuid.UUID, sha256 []byte, syncIndex outbox.Job) error
 	MarkFailed(ctx context.Context, documentID uuid.UUID, reason string, cleanup outbox.Job) error
-	Delete(ctx context.Context, workspaceID, documentID uuid.UUID, deleteFile, syncIndex outbox.Job) error
-	InWorkspace(ctx context.Context, workspaceID uuid.UUID, ids []uuid.UUID) ([]domain.Document, error)
+	DeleteDocument(ctx context.Context, workspaceID, documentID uuid.UUID, deleteFile, syncIndex, audit outbox.Job) error
+	DocumentsInWorkspace(ctx context.Context, workspaceID uuid.UUID, ids []uuid.UUID) ([]domain.Document, error)
 	AbandonedUploads(ctx context.Context, createdBefore time.Time, limit int) ([]domain.Document, error)
 	DeleteAbandonedUpload(ctx context.Context, documentID uuid.UUID, cleanup outbox.Job) error
 }
@@ -86,6 +88,7 @@ type Service struct {
 	now         func() time.Time
 }
 
+// NewService builds the document service; uploads larger than maxBytes are rejected.
 func NewService(memberships Memberships, repo Repository, store ObjectStore, searchIndex SearchIndex, maxBytes int64) *Service {
 	return &Service{memberships: memberships, repo: repo, store: store, searchIndex: searchIndex, maxBytes: maxBytes, now: time.Now}
 }
@@ -129,7 +132,7 @@ func (s *Service) CreateUpload(ctx context.Context, caller authn.Principal, work
 	}
 
 	documentID := uuid.New()
-	doc, err := s.repo.Create(ctx, domain.Document{
+	doc, err := s.repo.CreateDocument(ctx, domain.Document{
 		ID:          documentID,
 		WorkspaceID: workspaceID,
 		Title:       title,
@@ -158,7 +161,7 @@ func (s *Service) CompleteUpload(ctx context.Context, caller authn.Principal, wo
 	if _, err := s.requireManager(ctx, caller, workspaceID); err != nil {
 		return domain.Document{}, err
 	}
-	doc, err := s.repo.Get(ctx, workspaceID, documentID)
+	doc, err := s.repo.Document(ctx, workspaceID, documentID)
 	if err != nil {
 		return domain.Document{}, err
 	}
@@ -188,15 +191,78 @@ func (s *Service) CompleteUpload(ctx context.Context, caller authn.Principal, wo
 	return doc, nil
 }
 
+// SaveTextInput is a Markdown document written by the server, not uploaded by a browser.
+type SaveTextInput struct {
+	// DocumentID is chosen by the caller and makes the save idempotent: saving again with the
+	// same ID returns the existing document instead of creating a second one.
+	DocumentID uuid.UUID
+	Title      string
+	Content    []byte
+}
+
+// SaveText stores Markdown text as a new internal document and queues the same content check as
+// an upload. Only admins and staff may add documents; the role is checked on every call. A
+// repeated call with the same DocumentID finishes an interrupted save or returns the document.
+func (s *Service) SaveText(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID, in SaveTextInput) (domain.Document, error) {
+	if _, err := s.requireManager(ctx, caller, workspaceID); err != nil {
+		return domain.Document{}, err
+	}
+	if len(in.Content) == 0 || int64(len(in.Content)) > s.maxBytes {
+		return domain.Document{}, invalidInput("content must be 1 byte to the size limit")
+	}
+	title, err := cleanTitle(in.Title, "draft.md")
+	if err != nil {
+		return domain.Document{}, err
+	}
+
+	doc, err := s.repo.Document(ctx, workspaceID, in.DocumentID)
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		doc, err = s.repo.CreateDocument(ctx, domain.Document{
+			ID:          in.DocumentID,
+			WorkspaceID: workspaceID,
+			Title:       title,
+			Filename:    "draft.md",
+			ContentType: domain.ContentTypeMarkdown,
+			SizeBytes:   int64(len(in.Content)),
+			StorageKey:  domain.StorageKey(workspaceID, in.DocumentID),
+			Visibility:  domain.VisibilityInternal,
+			Status:      domain.StatusUploading,
+			UploadedBy:  caller.UserID,
+		})
+		if err != nil {
+			return domain.Document{}, fmt.Errorf("create document: %w", err)
+		}
+	case err != nil:
+		return domain.Document{}, err
+	}
+	if doc.Status != domain.StatusUploading {
+		return doc, nil // saved before: a replay
+	}
+
+	if err := s.store.Put(ctx, doc.StorageKey, string(doc.ContentType), in.Content); err != nil {
+		return domain.Document{}, err
+	}
+	job, err := outbox.NewJob(JobValidateUpload, validateUploadPayload{DocumentID: doc.ID})
+	if err != nil {
+		return domain.Document{}, err
+	}
+	if err := s.repo.MarkProcessing(ctx, workspaceID, doc.ID, job); err != nil {
+		return domain.Document{}, fmt.Errorf("mark document %s processing: %w", doc.ID, err)
+	}
+	doc.Status = domain.StatusProcessing
+	return doc, nil
+}
+
 // Page is one page of documents. NextCursor is empty on the last page.
 type Page struct {
 	Documents  []domain.Document
 	NextCursor string
 }
 
-// List returns documents newest first, using keyset pagination: the cursor is the position of
+// ListDocuments returns documents newest first, using keyset pagination: the cursor is the position of
 // the last row seen, so new uploads between requests never shift or repeat rows.
-func (s *Service) List(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID, cursor string, limit int) (Page, error) {
+func (s *Service) ListDocuments(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID, cursor string, limit int) (Page, error) {
 	role, err := s.requireMember(ctx, caller, workspaceID)
 	if err != nil {
 		return Page{}, err
@@ -208,7 +274,7 @@ func (s *Service) List(ctx context.Context, caller authn.Principal, workspaceID 
 	limit = clampPageSize(limit)
 
 	// Ask for one extra row to learn whether another page exists.
-	docs, err := s.repo.List(ctx, ListQuery{
+	docs, err := s.repo.Documents(ctx, ListQuery{
 		WorkspaceID:     workspaceID,
 		SharedReadyOnly: !domain.CanManage(role),
 		After:           after,
@@ -227,12 +293,13 @@ func (s *Service) List(ctx context.Context, caller authn.Principal, workspaceID 
 	return page, nil
 }
 
-func (s *Service) Get(ctx context.Context, caller authn.Principal, workspaceID, documentID uuid.UUID) (domain.Document, error) {
+// GetDocument returns one document the caller is allowed to see.
+func (s *Service) GetDocument(ctx context.Context, caller authn.Principal, workspaceID, documentID uuid.UUID) (domain.Document, error) {
 	role, err := s.requireMember(ctx, caller, workspaceID)
 	if err != nil {
 		return domain.Document{}, err
 	}
-	doc, err := s.repo.Get(ctx, workspaceID, documentID)
+	doc, err := s.repo.Document(ctx, workspaceID, documentID)
 	if err != nil {
 		return domain.Document{}, err
 	}
@@ -244,7 +311,7 @@ func (s *Service) Get(ctx context.Context, caller authn.Principal, workspaceID, 
 
 // DownloadURL checks access now and returns a presigned GET that works for 60 seconds.
 func (s *Service) DownloadURL(ctx context.Context, caller authn.Principal, workspaceID, documentID uuid.UUID) (string, error) {
-	doc, err := s.Get(ctx, caller, workspaceID, documentID)
+	doc, err := s.GetDocument(ctx, caller, workspaceID, documentID)
 	if err != nil {
 		return "", err
 	}
@@ -260,13 +327,13 @@ type UpdateInput struct {
 	Visibility *string
 }
 
-// Update renames a document or shares/unshares it. Unsharing takes effect on the next
+// UpdateDocument renames a document or shares/unshares it. Unsharing takes effect on the next
 // request because visibility is read from the database every time.
-func (s *Service) Update(ctx context.Context, caller authn.Principal, workspaceID, documentID uuid.UUID, in UpdateInput) (domain.Document, error) {
+func (s *Service) UpdateDocument(ctx context.Context, caller authn.Principal, workspaceID, documentID uuid.UUID, in UpdateInput) (domain.Document, error) {
 	if _, err := s.requireManager(ctx, caller, workspaceID); err != nil {
 		return domain.Document{}, err
 	}
-	doc, err := s.repo.Get(ctx, workspaceID, documentID)
+	doc, err := s.repo.Document(ctx, workspaceID, documentID)
 	if err != nil {
 		return domain.Document{}, err
 	}
@@ -288,20 +355,31 @@ func (s *Service) Update(ctx context.Context, caller authn.Principal, workspaceI
 	if err != nil {
 		return domain.Document{}, err
 	}
-	updated, err := s.repo.UpdateDetails(ctx, workspaceID, documentID, title, visibility, syncJob)
+	audit, err := auditlog.NewJob(auditlog.Event{
+		WorkspaceID: workspaceID, ActorID: caller.UserID, Action: auditlog.ActionDocumentUpdated,
+		TargetType: "document", TargetID: documentID.String(),
+		Details: map[string]string{
+			"title_before": doc.Title, "title": title,
+			"visibility_before": string(doc.Visibility), "visibility": string(visibility),
+		},
+	})
+	if err != nil {
+		return domain.Document{}, err
+	}
+	updated, err := s.repo.UpdateDetails(ctx, workspaceID, documentID, title, visibility, syncJob, audit)
 	if err != nil {
 		return domain.Document{}, fmt.Errorf("update document %s: %w", documentID, err)
 	}
 	return updated, nil
 }
 
-// Delete removes the document first, which blocks access immediately, and queues deleting the
+// DeleteDocument removes the document first, which blocks access immediately, and queues deleting the
 // stored file in the same transaction.
-func (s *Service) Delete(ctx context.Context, caller authn.Principal, workspaceID, documentID uuid.UUID) error {
+func (s *Service) DeleteDocument(ctx context.Context, caller authn.Principal, workspaceID, documentID uuid.UUID) error {
 	if _, err := s.requireManager(ctx, caller, workspaceID); err != nil {
 		return err
 	}
-	doc, err := s.repo.Get(ctx, workspaceID, documentID)
+	doc, err := s.repo.Document(ctx, workspaceID, documentID)
 	if err != nil {
 		return err
 	}
@@ -313,7 +391,15 @@ func (s *Service) Delete(ctx context.Context, caller authn.Principal, workspaceI
 	if err != nil {
 		return err
 	}
-	if err := s.repo.Delete(ctx, workspaceID, documentID, deleteFile, syncIndex); err != nil {
+	audit, err := auditlog.NewJob(auditlog.Event{
+		WorkspaceID: workspaceID, ActorID: caller.UserID, Action: auditlog.ActionDocumentDeleted,
+		TargetType: "document", TargetID: documentID.String(),
+		Details: map[string]string{"title": doc.Title, "visibility": string(doc.Visibility)},
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.repo.DeleteDocument(ctx, workspaceID, documentID, deleteFile, syncIndex, audit); err != nil {
 		return fmt.Errorf("delete document %s: %w", documentID, err)
 	}
 	return nil
@@ -331,6 +417,8 @@ func (s *Service) requireMember(ctx context.Context, caller authn.Principal, wor
 	return role, nil
 }
 
+// requireManager returns the caller's role if they may manage documents, else ErrForbidden or
+// ErrNotFound.
 func (s *Service) requireManager(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID) (workspacedomain.Role, error) {
 	role, err := s.requireMember(ctx, caller, workspaceID)
 	if err != nil {
@@ -354,6 +442,7 @@ func cleanTitle(title, filename string) (string, error) {
 	return title, nil
 }
 
+// invalidInput wraps ErrInvalidInput with a message safe to show the client.
 func invalidInput(message string) error {
 	return fmt.Errorf("%w: %s", domain.ErrInvalidInput, message)
 }
@@ -367,7 +456,7 @@ func (s *Service) Readable(ctx context.Context, workspaceID uuid.UUID, role work
 	if len(ids) == 0 {
 		return readable, nil
 	}
-	docs, err := s.repo.InWorkspace(ctx, workspaceID, ids)
+	docs, err := s.repo.DocumentsInWorkspace(ctx, workspaceID, ids)
 	if err != nil {
 		return nil, fmt.Errorf("load documents of workspace %s: %w", workspaceID, err)
 	}

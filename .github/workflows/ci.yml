@@ -32,6 +32,19 @@ jobs:
             exit 1
           fi
 
+  # Every function has a doc comment (docs/conventions.md, section 4); `make lint` runs the same.
+  doc-comments:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Go doc comments
+        run: go run ./scripts/doccheck api gateway mcp internal web scripts
+      - name: Python docstrings
+        run: python3 scripts/pydoccheck.py rag/src rag/eval inference/benchmark agent/src agent/eval
+
   go:
     runs-on: ubuntu-latest
     services:
@@ -85,7 +98,7 @@ jobs:
         run: go run github.com/pressly/goose/v3/cmd/goose@v3.26.0 -dir migrations postgres "$TEST_DATABASE_URL" up
       - run: go test -race ./...
 
-  python:
+  rag:
     runs-on: ubuntu-latest
     # Integration tests talk to real Postgres (migrated), Redis and Qdrant, like the Go job.
     services:
@@ -136,8 +149,26 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run pytest
 
+  # The agent and the inference benchmark have unit tests only: no services needed.
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [agent, inference]
+    defaults:
+      run:
+        working-directory: ${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
+
   smoke:
-    needs: [go, python]
+    needs: [go, rag]
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -181,11 +212,15 @@ jobs:
           go-version-file: go.mod
       - uses: astral-sh/setup-uv@v10.2.0
       - run: cd rag && uv sync --locked
-      # The API checks its bucket at startup; production buckets come from Terraform.
+      # The API checks its bucket at startup; production buckets come from Terraform. boto3 is
+      # already installed with the RAG service, so the step needs no AWS CLI on the runner.
       - name: Create bucket
         env:
           AWS_ACCESS_KEY_ID: enclave
           AWS_SECRET_ACCESS_KEY: enclave-ci-secret
           AWS_DEFAULT_REGION: us-east-1
-        run: aws --endpoint-url "$OBJECTSTORE_ENDPOINT" s3api create-bucket --bucket enclave-documents
+        run: >-
+          cd rag && uv run python -c "import boto3, os;
+          boto3.client('s3', endpoint_url=os.environ['OBJECTSTORE_ENDPOINT'])
+          .create_bucket(Bucket='enclave-documents')"
       - run: ./scripts/smoke.sh

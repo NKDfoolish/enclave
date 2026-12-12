@@ -25,6 +25,16 @@ __pycache__/
 
 # RAG evaluation output (make rag-eval)
 rag/eval/results/
+# Agent evaluation output of the latest run (make agent-eval); baseline.json stays tracked
+agent/eval/results/latest.json
+# Benchmark output (make inference-bench ARGS="... --out results/x.json")
+inference/results/
 
 # Claude Code: personal overrides (the shared config is .claude/settings.json)
 .claude/settings.local.json
+
+# Backups (make backup, make restore-drill): real data, never committed
+/backups/
+
+# Caddy local root certificate, copied by make https-trust
+/https/root.crt

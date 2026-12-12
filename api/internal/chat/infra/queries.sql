@@ -16,14 +16,14 @@ WHERE workspace_id = $1 AND user_id = $2 AND id = $3;
 DELETE FROM conversations WHERE workspace_id = $1 AND user_id = $2 AND id = $3;
 
 -- name: Messages :many
-SELECT id, role, content, citations, grounded, created_at, source_document_ids
+SELECT id, role, content, citations, grounded, created_at, source_document_ids, support
 FROM conversation_messages
 WHERE conversation_id = $1
 ORDER BY id;
 
 -- name: AddMessage :one
-INSERT INTO conversation_messages (conversation_id, role, content, citations, grounded, source_document_ids)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO conversation_messages (conversation_id, role, content, citations, grounded, source_document_ids, support)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING id, created_at;
 
 -- The first question names the conversation; later ones keep that title.

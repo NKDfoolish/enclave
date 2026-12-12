@@ -13,6 +13,8 @@ from rag.domain.documents import DocumentRecord, IndexState
 
 
 class Documents:
+    """Reads document rows and stores index state in Postgres."""
+
     def __init__(self, pool: ConnectionPool):
         self._pool = pool
 
@@ -20,11 +22,13 @@ class Documents:
     def lock_index(self, document_id: str):
         # Multiple events for one document can reach different workers during a rename.
         # Hold one connection for the lock; sync uses the worker pool's other connection.
+        """Hold a Postgres advisory lock so only one worker syncs a document at a time."""
         with self._pool.connection() as conn:
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (document_id,))
             yield
 
     def get(self, document_id: str) -> DocumentRecord | None:
+        """Return the document row, or None if it was deleted."""
         with self._pool.connection() as conn:
             row = conn.execute(
                 """SELECT id::text, workspace_id::text, title, content_type, storage_key,
@@ -35,9 +39,10 @@ class Documents:
         return DocumentRecord(*row) if row else None
 
     def index_state(self, document_id: str) -> IndexState | None:
+        """Return how the document was last indexed, or None if never."""
         with self._pool.connection() as conn:
             row = conn.execute(
-                """SELECT status, embedding_model, content_sha256, indexed_title
+                """SELECT status, embedding_model, content_sha256, indexed_title, index_version
                    FROM document_index WHERE document_id = %s""",
                 (document_id,),
             ).fetchone()
@@ -49,21 +54,26 @@ class Documents:
         *,
         status: str,
         embedding_model: str,
+        index_version: int,
         content_sha256: bytes | None,
         indexed_title: str | None = None,
         chunk_count: int = 0,
         error: str | None = None,
     ) -> None:
-        """Records the outcome. A document deleted meanwhile has no row to attach it to, which
-        is fine: there is nothing left to report on."""
+        """Record the outcome of indexing a document.
+
+        A document deleted meanwhile has no row to attach it to, which is fine: there is
+        nothing left to report on.
+        """
         try:
             with self._pool.connection() as conn:
                 conn.execute(
                     """INSERT INTO document_index (document_id, status, embedding_model,
-                           content_sha256, indexed_title, chunk_count, error)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s)
+                           index_version, content_sha256, indexed_title, chunk_count, error)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                        ON CONFLICT (document_id) DO UPDATE
                        SET status = EXCLUDED.status, embedding_model = EXCLUDED.embedding_model,
+                           index_version = EXCLUDED.index_version,
                            content_sha256 = EXCLUDED.content_sha256,
                            indexed_title = EXCLUDED.indexed_title,
                            chunk_count = EXCLUDED.chunk_count, error = EXCLUDED.error,
@@ -72,6 +82,7 @@ class Documents:
                         document_id,
                         status,
                         embedding_model,
+                        index_version,
                         content_sha256,
                         indexed_title,
                         chunk_count,

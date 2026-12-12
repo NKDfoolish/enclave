@@ -1,5 +1,7 @@
-"""Extracting text from the formats the Core API accepts, as sections that keep their
-citation location: one section per PDF page, one per heading in DOCX and Markdown.
+"""Text extraction from the formats the Core API accepts.
+
+Text comes out as sections that keep their citation location: one section per PDF page, one
+per heading in DOCX and Markdown.
 
 The Core API has already checked each file's bytes against its type (Part 2), but documents
 are still untrusted input: any library error becomes ParseError, so the document is marked
@@ -24,6 +26,7 @@ _MARKDOWN_HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 
 
 def parse_document(content_type: str, data: bytes) -> list[Section]:
+    """Extract sections from a PDF, Markdown or DOCX file; raise ParseError if unreadable."""
     try:
         if content_type == PDF:
             return _parse_pdf(data)
@@ -39,6 +42,7 @@ def parse_document(content_type: str, data: bytes) -> list[Section]:
 
 
 def _parse_pdf(data: bytes) -> list[Section]:
+    """Return one section per PDF page that has text."""
     reader = PdfReader(io.BytesIO(data))
     sections = []
     for number, page in enumerate(reader.pages, start=1):
@@ -49,12 +53,14 @@ def _parse_pdf(data: bytes) -> list[Section]:
 
 
 def _parse_markdown(text: str) -> list[Section]:
+    """Return one section per heading, labelled with its heading path."""
     sections: list[Section] = []
     headings: list[str] = []  # headings[i] is the current level-(i+1) heading
     lines: list[str] = []
     in_code_block = False
 
     def flush() -> None:
+        """Close the current section if it has text."""
         body = "\n".join(lines).strip()
         if body:
             sections.append(Section(text=body, heading=" > ".join(h for h in headings if h)))
@@ -76,14 +82,17 @@ def _parse_markdown(text: str) -> list[Section]:
 
 
 def _parse_docx(data: bytes) -> list[Section]:
-    """Paragraphs in order, split at Heading styles. Tables are read row by row, since policy
-    documents often keep their key facts in tables."""
+    """Return the paragraphs in order, as one section per Heading style.
+
+    Tables are read row by row, since policy documents often keep their key facts in tables.
+    """
     document = docx.Document(io.BytesIO(data))
     sections: list[Section] = []
     headings: list[str] = []
     lines: list[str] = []
 
     def flush() -> None:
+        """Close the current section if it has text."""
         body = "\n\n".join(lines).strip()
         if body:
             sections.append(Section(text=body, heading=" > ".join(headings)))
@@ -107,6 +116,7 @@ def _parse_docx(data: bytes) -> list[Section]:
 
 
 def _heading_level(style_name: str) -> int:
+    """Return the heading level of a Word paragraph style, or 0 for body text."""
     if style_name == "Title":
         return 1
     match = re.fullmatch(r"Heading (\d)", style_name)

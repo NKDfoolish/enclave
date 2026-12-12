@@ -13,19 +13,29 @@ import (
 )
 
 const aISettings = `-- name: AISettings :one
-SELECT external_providers, updated_at FROM workspace_ai_settings WHERE workspace_id = $1
+SELECT external_providers, mcp_clients_allowed, redact_pii, monthly_budget_microusd, updated_at
+FROM workspace_ai_settings WHERE workspace_id = $1
 `
 
 type AISettingsRow struct {
-	ExternalProviders []string
-	UpdatedAt         time.Time
+	ExternalProviders     []string
+	McpClientsAllowed     bool
+	RedactPii             bool
+	MonthlyBudgetMicrousd *int64
+	UpdatedAt             time.Time
 }
 
 // A workspace without a row uses the default: no external providers.
 func (q *Queries) AISettings(ctx context.Context, workspaceID uuid.UUID) (AISettingsRow, error) {
 	row := q.db.QueryRow(ctx, aISettings, workspaceID)
 	var i AISettingsRow
-	err := row.Scan(&i.ExternalProviders, &i.UpdatedAt)
+	err := row.Scan(
+		&i.ExternalProviders,
+		&i.McpClientsAllowed,
+		&i.RedactPii,
+		&i.MonthlyBudgetMicrousd,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -361,31 +371,69 @@ func (q *Queries) RevokeInvitation(ctx context.Context, arg RevokeInvitationPara
 }
 
 const saveAISettings = `-- name: SaveAISettings :one
-INSERT INTO workspace_ai_settings (workspace_id, external_providers, updated_by)
-VALUES ($1, $2, $3)
+INSERT INTO workspace_ai_settings (workspace_id, external_providers, mcp_clients_allowed, redact_pii, monthly_budget_microusd, updated_by)
+VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (workspace_id) DO UPDATE
 SET external_providers = EXCLUDED.external_providers,
+    mcp_clients_allowed = EXCLUDED.mcp_clients_allowed,
+    redact_pii = EXCLUDED.redact_pii,
+    monthly_budget_microusd = EXCLUDED.monthly_budget_microusd,
     updated_by = EXCLUDED.updated_by,
     updated_at = now()
-RETURNING external_providers, updated_at
+RETURNING external_providers, mcp_clients_allowed, redact_pii, monthly_budget_microusd, updated_at
 `
 
 type SaveAISettingsParams struct {
-	WorkspaceID       uuid.UUID
-	ExternalProviders []string
-	UpdatedBy         *uuid.UUID
+	WorkspaceID           uuid.UUID
+	ExternalProviders     []string
+	McpClientsAllowed     bool
+	RedactPii             bool
+	MonthlyBudgetMicrousd *int64
+	UpdatedBy             *uuid.UUID
 }
 
 type SaveAISettingsRow struct {
-	ExternalProviders []string
-	UpdatedAt         time.Time
+	ExternalProviders     []string
+	McpClientsAllowed     bool
+	RedactPii             bool
+	MonthlyBudgetMicrousd *int64
+	UpdatedAt             time.Time
 }
 
 func (q *Queries) SaveAISettings(ctx context.Context, arg SaveAISettingsParams) (SaveAISettingsRow, error) {
-	row := q.db.QueryRow(ctx, saveAISettings, arg.WorkspaceID, arg.ExternalProviders, arg.UpdatedBy)
+	row := q.db.QueryRow(ctx, saveAISettings,
+		arg.WorkspaceID,
+		arg.ExternalProviders,
+		arg.McpClientsAllowed,
+		arg.RedactPii,
+		arg.MonthlyBudgetMicrousd,
+		arg.UpdatedBy,
+	)
 	var i SaveAISettingsRow
-	err := row.Scan(&i.ExternalProviders, &i.UpdatedAt)
+	err := row.Scan(
+		&i.ExternalProviders,
+		&i.McpClientsAllowed,
+		&i.RedactPii,
+		&i.MonthlyBudgetMicrousd,
+		&i.UpdatedAt,
+	)
 	return i, err
+}
+
+const spentThisMonth = `-- name: SpentThisMonth :one
+SELECT coalesce(sum(cost_microusd), 0)::bigint
+FROM llm_usage
+WHERE workspace_id = $1
+  AND created_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+`
+
+// llm_usage belongs to the LLM Gateway; the Core API only sums it to show admins the spend
+// against the budget, the same sum the gateway compares with the cap.
+func (q *Queries) SpentThisMonth(ctx context.Context, workspaceID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, spentThisMonth, workspaceID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const workspaceForUser = `-- name: WorkspaceForUser :one

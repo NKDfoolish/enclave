@@ -24,7 +24,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 
+	agentapp "enclave/api/internal/agent/app"
+	agentinfra "enclave/api/internal/agent/infra"
+	auditapp "enclave/api/internal/audit/app"
+	auditinfra "enclave/api/internal/audit/infra"
+	"enclave/api/internal/auditlog"
 	chatapp "enclave/api/internal/chat/app"
 	chatinfra "enclave/api/internal/chat/infra"
 	"enclave/api/internal/config"
@@ -32,6 +38,8 @@ import (
 	documentinfra "enclave/api/internal/document/infra"
 	identityapp "enclave/api/internal/identity/app"
 	identityinfra "enclave/api/internal/identity/infra"
+	mcpaccessapp "enclave/api/internal/mcpaccess/app"
+	mcpaccessinfra "enclave/api/internal/mcpaccess/infra"
 	workspaceapp "enclave/api/internal/workspace/app"
 	workspaceinfra "enclave/api/internal/workspace/infra"
 	"enclave/internal/platform/objectstore"
@@ -50,8 +58,11 @@ type testEnv struct {
 	store       *objectstore.Store
 	documents   *documentapp.Service
 	worker      *outbox.Worker
+	audit       *auditapp.Service
 	searchIndex *recordingIndex
 	answerer    *fakeAnswerer
+	library     *fakeLibrary
+	runner      *fakeRunner
 }
 
 // recordingIndex stands in for the RAG service's ingestion queue and records which
@@ -100,28 +111,37 @@ func newTestEnv(t *testing.T) *testEnv {
 	searchIndex := &recordingIndex{}
 	documents := documentapp.NewService(workspaces, documentinfra.NewRepository(pool), store, searchIndex, testMaxDocumentBytes)
 	answerer := &fakeAnswerer{}
+	library := &fakeLibrary{}
+	runner := &fakeRunner{runs: map[uuid.UUID]agentapp.Run{}}
+	mcpAccess := mcpaccessapp.NewService(workspaces, workspaces, documents, library, mcpaccessinfra.NewRepository(pool))
+	audit := auditapp.NewService(workspaces, auditinfra.NewRepository(pool))
 	svc := services{
+		audit: audit,
 		identity: identityapp.NewService(
 			identityinfra.NewRepository(pool),
 			identityinfra.NewRevocationStore(redisClient),
+			identityinfra.NewLoginThrottle(redisClient),
 			identityapp.TokenConfig{SigningKey: cfg.JWTSigningKey, AccessTTL: cfg.AccessTokenTTL, RefreshTTL: cfg.RefreshTokenTTL},
 		),
 		workspace: workspaces,
 		document:  documents,
 		chat:      chatapp.NewService(workspaces, documents, answerer, chatinfra.NewRepository(pool)),
+		mcpaccess: mcpAccess,
+		agent:     newAgent(mcpAccess, workspaces, documents, runner, agentinfra.NewRepository(pool)),
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	server := httptest.NewServer(routes(cfg, logger, svc))
+	server := httptest.NewServer(routes(cfg, logger, svc, prometheus.NewRegistry()))
 	t.Cleanup(server.Close)
 
 	worker := outbox.NewWorker(pool, logger)
 	worker.Handle(documentapp.JobValidateUpload, documents.ValidateUpload)
 	worker.Handle(documentapp.JobDeleteObject, documents.DeleteObject)
 	worker.Handle(documentapp.JobSyncSearchIndex, documents.SyncSearchIndex)
+	worker.Handle(auditlog.JobRecord, audit.Record)
 
 	return &testEnv{
-		server: server, pool: pool, store: store, documents: documents, worker: worker,
-		searchIndex: searchIndex, answerer: answerer,
+		server: server, pool: pool, store: store, documents: documents, worker: worker, audit: audit,
+		searchIndex: searchIndex, answerer: answerer, library: library, runner: runner,
 	}
 }
 

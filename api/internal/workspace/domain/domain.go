@@ -19,6 +19,7 @@ const (
 	RoleClient Role = "client"
 )
 
+// ParseRole converts s to a Role and reports whether it is a known role.
 func ParseRole(s string) (Role, bool) {
 	switch role := Role(s); role {
 	case RoleAdmin, RoleStaff, RoleClient:
@@ -33,7 +34,14 @@ func (r Role) CanManageMembers() bool {
 	return r == RoleAdmin
 }
 
-// CanViewMembers: clients see the workspace but not who else belongs to it.
+// CanViewAuditLog reports whether the role may read the workspace's audit trail: it names who
+// changed roles, settings and documents, an admin's concern.
+func (r Role) CanViewAuditLog() bool {
+	return r == RoleAdmin
+}
+
+// CanViewMembers reports whether the role may list members: clients see the workspace but not who
+// else belongs to it.
 func (r Role) CanViewMembers() bool {
 	return r == RoleAdmin || r == RoleStaff
 }

@@ -86,7 +86,13 @@ web/static                    "Ask the documents" panel; "searchable" status per
 ## 4. Measurements
 
 `make rag-eval`, 42 questions, local models (`chat-fast` = Ollama `llama3.2:3b`,
-`embed-local` = Ollama `nomic-embed-text`), Apple M4:
+`embed-local` = Ollama `nomic-embed-text`), Apple M4.
+
+The questions go back to back, which with fast local models exceeds the gateway's default
+per-workspace limit (60 calls a minute, burst 20; each question is two calls, embed and chat).
+Since Part 7 the eval asks a rate-limited question again after the wait the API gives (flow
+63) and reports how many it asked again (`asked_again`, about 22 of 42 locally); before that,
+a later run counted 24 such questions as errors, which measured the limiter rather than RAG.
 
 | | min score 0.5 | **min score 0.6** (default) | NVIDIA embeddings, no threshold |
 |---|---|---|---|

@@ -91,13 +91,25 @@ WHERE workspace_id = $1 AND id = $2 AND accepted_at IS NULL AND revoked_at IS NU
 
 -- A workspace without a row uses the default: no external providers.
 -- name: AISettings :one
-SELECT external_providers, updated_at FROM workspace_ai_settings WHERE workspace_id = $1;
+SELECT external_providers, mcp_clients_allowed, redact_pii, monthly_budget_microusd, updated_at
+FROM workspace_ai_settings WHERE workspace_id = $1;
 
 -- name: SaveAISettings :one
-INSERT INTO workspace_ai_settings (workspace_id, external_providers, updated_by)
-VALUES ($1, $2, $3)
+INSERT INTO workspace_ai_settings (workspace_id, external_providers, mcp_clients_allowed, redact_pii, monthly_budget_microusd, updated_by)
+VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (workspace_id) DO UPDATE
 SET external_providers = EXCLUDED.external_providers,
+    mcp_clients_allowed = EXCLUDED.mcp_clients_allowed,
+    redact_pii = EXCLUDED.redact_pii,
+    monthly_budget_microusd = EXCLUDED.monthly_budget_microusd,
     updated_by = EXCLUDED.updated_by,
     updated_at = now()
-RETURNING external_providers, updated_at;
+RETURNING external_providers, mcp_clients_allowed, redact_pii, monthly_budget_microusd, updated_at;
+
+-- llm_usage belongs to the LLM Gateway; the Core API only sums it to show admins the spend
+-- against the budget, the same sum the gateway compares with the cap.
+-- name: SpentThisMonth :one
+SELECT coalesce(sum(cost_microusd), 0)::bigint
+FROM llm_usage
+WHERE workspace_id = $1
+  AND created_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';

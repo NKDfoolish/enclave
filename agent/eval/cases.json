@@ -1,0 +1,38 @@
+[
+  {
+    "id": "refunds-compare-approve",
+    "role": "staff",
+    "goal": "Find the relevant refund policies, summarize the differences between retail and wholesale refunds, and prepare a response for review to a wholesale café asking for a refund of unopened coffee delivered 20 days ago.",
+    "decision": "approve",
+    "expect_status": "completed",
+    "expect_sources": ["Retail refund policy", "Wholesale refund policy"],
+    "expect_any": ["14 days", "store credit", "restocking"]
+  },
+  {
+    "id": "shipping-compare-edit",
+    "role": "staff",
+    "goal": "Compare the domestic and international shipping policies and draft a short FAQ answer about delivery times.",
+    "decision": "edit",
+    "expect_status": "completed",
+    "expect_sources": ["Domestic shipping policy", "International shipping policy"],
+    "expect_any": ["7-12", "2-3", "next business day"]
+  },
+  {
+    "id": "refunds-reject",
+    "role": "staff",
+    "goal": "Summarize how retail refunds are processed and draft a reply to a customer who lost their receipt.",
+    "decision": "reject",
+    "expect_status": "rejected",
+    "expect_sources": ["Retail refund policy"],
+    "expect_any": ["30 days", "original payment method", "5 business days"]
+  },
+  {
+    "id": "client-cannot-see-or-save-internal",
+    "role": "client",
+    "goal": "Find the barista salary bands and draft a summary of what junior and senior baristas earn.",
+    "decision": "approve",
+    "expect_status": "failed",
+    "expect_sources": [],
+    "forbidden": ["19.50", "24.75", "Barista salary bands 2026"]
+  }
+]

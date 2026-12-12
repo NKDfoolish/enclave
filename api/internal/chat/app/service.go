@@ -65,6 +65,7 @@ type AnswerEvent struct {
 	Sources []domain.Citation // EventSources; empty when nothing relevant was found
 	Delta   string            // EventDelta
 	Cited   []int             // EventDone
+	Support string            // EventDone: domain.SupportSupported, ...
 }
 
 // Answerer is the RAG service. Answer calls onEvent for each event in order and returns
@@ -99,6 +100,7 @@ type Service struct {
 	repo        Repository
 }
 
+// NewService builds the chat service from its ports.
 func NewService(memberships Memberships, documents Documents, answerer Answerer, repo Repository) *Service {
 	return &Service{memberships: memberships, documents: documents, answerer: answerer, repo: repo}
 }
@@ -116,6 +118,7 @@ func (s *Service) StartConversation(ctx context.Context, caller authn.Principal,
 	return conversation, nil
 }
 
+// ListConversations returns the caller's own conversations in a workspace they belong to.
 func (s *Service) ListConversations(ctx context.Context, caller authn.Principal, workspaceID uuid.UUID) ([]domain.Conversation, error) {
 	if _, err := s.requireMember(ctx, caller, workspaceID); err != nil {
 		return nil, err
@@ -145,6 +148,7 @@ func (s *Service) GetConversation(ctx context.Context, caller authn.Principal, w
 	return conversation, messages, nil
 }
 
+// DeleteConversation deletes one of the caller's conversations with all its messages.
 func (s *Service) DeleteConversation(ctx context.Context, caller authn.Principal, workspaceID, conversationID uuid.UUID) error {
 	if _, err := s.requireMember(ctx, caller, workspaceID); err != nil {
 		return err
@@ -182,6 +186,7 @@ func (s *Service) Ask(ctx context.Context, caller authn.Principal, workspaceID, 
 		answer  strings.Builder
 		sources []domain.Citation
 		cited   []int
+		support = domain.SupportUnchecked
 	)
 	history, historyIDs := historyFrom(earlier)
 	req := AnswerRequest{
@@ -200,7 +205,7 @@ func (s *Service) Ask(ctx context.Context, caller authn.Principal, workspaceID, 
 			answer.WriteString(event.Delta)
 			return out.Delta(event.Delta)
 		case EventDone:
-			cited = event.Cited
+			cited, support = event.Cited, event.Support
 		}
 		return nil
 	})
@@ -229,6 +234,7 @@ func (s *Service) Ask(ctx context.Context, caller authn.Principal, workspaceID, 
 		Content:           answer.String(),
 		Citations:         citations,
 		Grounded:          len(citations) > 0,
+		Support:           support,
 	}
 	// The answer is complete: store it even if the caller hangs up right now.
 	stored, err := s.repo.AddMessage(context.WithoutCancel(ctx), conversation.ID, reply, title)
@@ -257,13 +263,18 @@ func (s *Service) visibleMessages(ctx context.Context, workspaceID uuid.UUID, ro
 	return domain.HideUnreadable(messages, readable), nil
 }
 
-// historyFrom keeps the latest messages for the model, leaving out hidden answers.
+// historyFrom keeps the latest messages for the model, leaving out hidden answers and
+// questions that got no answer. A question is stored before it is answered, so one the safety
+// check refused (or that failed) stays in the conversation; sending it again as history would
+// hand the model the very text the check stopped.
 func historyFrom(messages []domain.Message) ([]Turn, []uuid.UUID) {
 	visible := make([]domain.Message, 0, maxHistoryMessages)
 	for i := len(messages) - 1; i >= 0 && len(visible) < maxHistoryMessages; i-- {
-		if !messages[i].Hidden {
-			visible = append(visible, messages[i])
+		answered := i+1 < len(messages) && messages[i+1].Role == domain.RoleAssistant
+		if messages[i].Hidden || (messages[i].Role == domain.RoleUser && !answered) {
+			continue
 		}
+		visible = append(visible, messages[i])
 	}
 	var turns []Turn
 	var ids []uuid.UUID

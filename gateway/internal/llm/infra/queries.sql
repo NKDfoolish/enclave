@@ -1,7 +1,16 @@
--- LEFT JOIN: a workspace without settings exists but allows no external provider; a missing
--- workspace returns no row at all.
+-- LEFT JOIN: a workspace without settings exists but allows no external provider (and would
+-- redact, the column's default); a missing workspace returns no row at all.
+-- spent_this_month sums the workspace's llm_usage rows since the start of the calendar month
+-- in UTC, through the (workspace_id, created_at) index.
 -- name: Policy :one
-SELECT coalesce(s.external_providers, '{}')::text[] AS external_providers
+SELECT coalesce(s.external_providers, '{}')::text[] AS external_providers,
+       coalesce(s.redact_pii, true)::boolean AS redact_pii,
+       s.monthly_budget_microusd,
+       (SELECT coalesce(sum(u.cost_microusd), 0)
+        FROM llm_usage u
+        WHERE u.workspace_id = w.id
+          AND u.created_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+       )::bigint AS spent_this_month
 FROM workspaces w
 LEFT JOIN workspace_ai_settings s ON s.workspace_id = w.id
 WHERE w.id = $1;

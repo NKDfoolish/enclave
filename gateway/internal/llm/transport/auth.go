@@ -54,6 +54,7 @@ func ServiceAuth(tokens map[string]string) httpserver.Middleware {
 	}
 }
 
+// callerFrom returns the caller name that the auth middleware put in ctx.
 func callerFrom(ctx context.Context) string {
 	caller, _ := ctx.Value(callerKey{}).(string)
 	return caller

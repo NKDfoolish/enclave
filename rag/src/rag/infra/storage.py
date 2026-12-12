@@ -12,6 +12,8 @@ from rag.domain.documents import FileMissingError
 
 
 class ObjectStore:
+    """Reads uploaded files from S3-compatible storage."""
+
     def __init__(self, endpoint: str, bucket: str, access_key: str, secret_key: str, region: str):
         self._bucket = bucket
         self._client = boto3.client(
@@ -25,6 +27,7 @@ class ObjectStore:
         )
 
     def read(self, key: str) -> bytes:
+        """Return the bytes under key; raise FileMissingError if there is no such object."""
         try:
             return self._client.get_object(Bucket=self._bucket, Key=key)["Body"].read()
         except ClientError as exc:

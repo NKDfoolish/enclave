@@ -20,6 +20,7 @@ type ProviderError struct {
 	Err       error
 }
 
+// Error returns the provider name, status and cause.
 func (e *ProviderError) Error() string {
 	if e.StatusCode == 0 {
 		return fmt.Sprintf("provider %s: %v", e.Provider, e.Err)
@@ -27,6 +28,7 @@ func (e *ProviderError) Error() string {
 	return fmt.Sprintf("provider %s: status %d: %v", e.Provider, e.StatusCode, e.Err)
 }
 
+// Unwrap returns the underlying cause.
 func (e *ProviderError) Unwrap() error { return e.Err }
 
 // NewStatusError classifies a non-success HTTP status from a provider.
@@ -66,6 +68,7 @@ type RateLimitError struct {
 	RetryAfter time.Duration
 }
 
+// Error describes the rate limit and when to retry.
 func (e *RateLimitError) Error() string {
 	return fmt.Sprintf("rate limit exceeded; retry after %s", e.RetryAfter)
 }

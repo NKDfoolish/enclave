@@ -4,6 +4,7 @@
 package objectstore
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -37,6 +38,7 @@ type Store struct {
 	presigner *s3.PresignClient
 }
 
+// New returns a Store for the bucket in cfg.
 func New(cfg Config) *Store {
 	publicEndpoint := cfg.PublicEndpoint
 	if publicEndpoint == "" {
@@ -49,6 +51,7 @@ func New(cfg Config) *Store {
 	}
 }
 
+// newClient returns an S3 client for endpoint using path-style URLs.
 func newClient(cfg Config, endpoint string) *s3.Client {
 	return s3.New(s3.Options{
 		Region:       cfg.Region,
@@ -152,6 +155,23 @@ func (s *Store) Open(ctx context.Context, key string) (io.ReadCloser, error) {
 	return out.Body, nil
 }
 
+// Put stores content under key, replacing any object already there. Writing the same content
+// again is harmless, so a retried server-side write is safe. Browsers never use it: their files
+// go through presigned uploads.
+func (s *Store) Put(ctx context.Context, key, contentType string, content []byte) error {
+	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:        aws.String(s.bucket),
+		Key:           aws.String(key),
+		Body:          bytes.NewReader(content),
+		ContentLength: aws.Int64(int64(len(content))),
+		ContentType:   aws.String(contentType),
+	})
+	if err != nil {
+		return fmt.Errorf("put object: %w", err)
+	}
+	return nil
+}
+
 // Delete removes the object. Deleting a missing object succeeds, so retries are safe.
 func (s *Store) Delete(ctx context.Context, key string) error {
 	if _, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)}); err != nil {
@@ -160,6 +180,7 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
+// isNotFound reports whether err means the object does not exist.
 func isNotFound(err error) bool {
 	var apiErr smithy.APIError
 	if errors.As(err, &apiErr) {

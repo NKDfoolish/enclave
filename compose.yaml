@@ -76,7 +76,8 @@ services:
       AWS_DEFAULT_REGION: us-east-1
       BUCKET: ${OBJECTSTORE_BUCKET:-enclave-documents}
       # Local development reaches the UI as either localhost or 127.0.0.1.
-      APP_ORIGINS: '"http://localhost:8080","http://127.0.0.1:8080"'
+      # https://localhost:8443 is the same UI through Caddy (profile "https").
+      APP_ORIGINS: '"http://localhost:8080","http://127.0.0.1:8080","https://localhost:8443"'
     entrypoint: ["sh", "-c"]
     command:
       - |
@@ -88,7 +89,79 @@ services:
           '{"CORSRules":[{"AllowedOrigins":['"$$APP_ORIGINS"'],"AllowedMethods":["PUT","GET"],"AllowedHeaders":["*"],"MaxAgeSeconds":600}]}'
         echo "bucket $$BUCKET ready"
 
+  # --- Local HTTPS (profile "https": `make https`) ---
+  # Caddy terminates TLS with a certificate from its own local authority and forwards to the
+  # Core API on the host and to object storage. ADR 0018.
+  caddy:
+    image: caddy:2.10.2-alpine
+    profiles: [https]
+    volumes:
+      - ./https/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    ports:
+      - "127.0.0.1:8443:8443"
+      - "127.0.0.1:9443:9443"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on: [objectstore]
+
+  # --- Observability (profile "observability": `make observability`) ---
+  # Services on the host send spans to the collector (OTLP on :4317) and expose metrics that
+  # Prometheus scrapes. Jaeger shows traces (:16686), Grafana dashboards and alerts (:3000).
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.137.0
+    profiles: [observability]
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+    depends_on: [jaeger]
+
+  jaeger:
+    # Jaeger v2 is itself built on the collector; it keeps traces in memory here (lost on
+    # restart), which is enough to debug locally.
+    image: jaegertracing/jaeger:2.11.0
+    profiles: [observability]
+    ports:
+      - "127.0.0.1:16686:16686"
+
+  prometheus:
+    image: prom/prometheus:v3.7.3
+    profiles: [observability]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yaml
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./observability/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
+      - ./observability/alerts.yaml:/etc/prometheus/alerts.yaml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  grafana:
+    image: grafana/grafana:12.2.1
+    profiles: [observability]
+    environment:
+      # Local only: anonymous viewers, admin/admin for editing.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on: [prometheus, jaeger]
+
 volumes:
+  caddy-data:
+  prometheus-data:
+  grafana-data:
   postgres-data:
   redis-data:
   qdrant-data:

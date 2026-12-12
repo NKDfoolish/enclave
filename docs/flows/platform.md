@@ -44,7 +44,8 @@ sequenceDiagram
 ### 2. Request pipeline
 
 `api/cmd/api/routes.go` (`routes`), `internal/platform/httpserver/middleware.go`. Every request
-goes through the same three middleware before routing. The gateway (`gateway/cmd/gateway/routes.go`)
+goes through the same three middleware before routing. The Core API puts `TrustedProxies` in
+front of them, which only acts behind a configured proxy (flow 76). The gateway (`gateway/cmd/gateway/routes.go`)
 uses the same chain.
 
 ```mermaid
@@ -128,3 +129,35 @@ sequenceDiagram
         API-->>C: 502 {"error": {"code": "rag_unavailable"}}
     end
 ```
+
+### 76. HTTPS through Caddy
+
+`https/Caddyfile`, `internal/platform/httpserver/proxy.go` (`TrustedProxies`),
+[ADR 0018](../adr/0018-local-https.md). Started with `make https`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser
+    participant C as Caddy (:8443, :9443)
+    participant API as Core API (:8080)
+    participant S as Object storage (:9000)
+
+    Note over C: First start: create a local root CA, issue a certificate for localhost
+    B->>C: TLS handshake for localhost:8443
+    C-->>B: certificate signed by Caddy's local root (trusted after make https-trust)
+    B->>C: POST /v1/auth/login
+    C->>API: same request + X-Forwarded-For: browser address (as Caddy saw it)
+    API->>API: TrustedProxies: peer 127.0.0.1 is in API_TRUSTED_PROXIES,<br/>so RemoteAddr = right-most untrusted X-Forwarded-For entry
+    API->>API: login limits count that client (flow 6)
+    API-->>C: 200 + Set-Cookie ... Secure (API_SECURE_COOKIES=true)
+    C-->>B: response
+    B->>C: PUT https://localhost:9443/bucket/key?X-Amz-Signature=... (presigned)
+    C->>S: same request, Host: localhost:9443 unchanged
+    S->>S: check the signature over method, path, query and Host
+    S-->>B: 200 (through Caddy)
+    alt a client sends X-Forwarded-For straight to :8080
+        API->>API: peer not trusted, the header is ignored
+    end
+```
+

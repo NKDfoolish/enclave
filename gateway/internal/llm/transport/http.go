@@ -28,10 +28,12 @@ import (
 
 const WorkspaceHeader = "X-Enclave-Workspace-ID"
 
-// Headers that tell the caller which provider and provider model actually answered.
+// Headers that tell the caller which provider and provider model actually answered, and what
+// a non-streamed call cost (a streamed response has sent its headers before the cost is known).
 const (
 	providerHeader      = "X-Enclave-Provider"
 	providerModelHeader = "X-Enclave-Provider-Model"
+	costHeader          = "X-Enclave-Cost-Microusd"
 )
 
 type Handler struct {
@@ -39,6 +41,7 @@ type Handler struct {
 	logger  *slog.Logger
 }
 
+// NewHandler returns the HTTP handler for the gateway's OpenAI-compatible routes.
 func NewHandler(service *app.Service, logger *slog.Logger) *Handler {
 	return &Handler{service: service, logger: logger}
 }
@@ -83,8 +86,11 @@ type chatCompletionRequest struct {
 	ResponseFormat *struct {
 		Type string `json:"type"`
 	} `json:"response_format"`
+	Logprobs    bool `json:"logprobs"`
+	TopLogprobs int  `json:"top_logprobs"`
 }
 
+// chatCompletions handles POST /v1/chat/completions, streamed or not.
 func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	call, ok := call(w, r)
 	if !ok {
@@ -96,7 +102,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req := domain.ChatRequest{Model: body.Model, MaxTokens: body.MaxTokens, Temperature: body.Temperature, TopP: body.TopP}
+	req := domain.ChatRequest{
+		Model: body.Model, MaxTokens: body.MaxTokens, Temperature: body.Temperature, TopP: body.TopP,
+		Logprobs: body.Logprobs, TopLogprobs: body.TopLogprobs,
+	}
 	if body.ResponseFormat != nil {
 		switch body.ResponseFormat.Type {
 		case "text":
@@ -122,7 +131,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		setProviderHeaders(w, out.route)
-		httpserver.WriteJSON(w, http.StatusOK, completion.message(out.text, out.finish, out.usage))
+		if out.usage != nil {
+			w.Header().Set(costHeader, strconv.FormatInt(out.route.Price.Cost(*out.usage), 10))
+		}
+		httpserver.WriteJSON(w, http.StatusOK, completion.message(out.text, out.finish, out.usage, out.logprobs))
 		return
 	}
 
@@ -146,19 +158,23 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 
 // collectOutput gathers a whole answer for a non-streaming response.
 type collectOutput struct {
-	route  domain.Route
-	text   []byte
-	finish domain.FinishReason
-	usage  *domain.Usage
+	route    domain.Route
+	text     []byte
+	finish   domain.FinishReason
+	usage    *domain.Usage
+	logprobs []domain.TokenLogprob
 }
 
+// Begin records the route that will answer.
 func (o *collectOutput) Begin(route domain.Route) error {
 	o.route = route
 	return nil
 }
 
+// Write collects a chunk for the single response sent at the end.
 func (o *collectOutput) Write(chunk domain.Chunk) error {
 	o.text = append(o.text, chunk.Content...)
+	o.logprobs = append(o.logprobs, chunk.Logprobs...)
 	if chunk.FinishReason != "" {
 		o.finish = chunk.FinishReason
 	}
@@ -177,6 +193,7 @@ type embeddingsRequest struct {
 	EncodingFormat string `json:"encoding_format"`
 }
 
+// embeddings handles POST /v1/embeddings.
 func (h *Handler) embeddings(w http.ResponseWriter, r *http.Request) {
 	call, ok := call(w, r)
 	if !ok {
@@ -202,6 +219,7 @@ func (h *Handler) embeddings(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, http.StatusOK, newEmbeddingsResponse(body.Model, result, body.EncodingFormat == "base64"))
 }
 
+// models handles GET /v1/models: the model aliases in the catalog.
 func (h *Handler) models(w http.ResponseWriter, _ *http.Request) {
 	type model struct {
 		ID      string `json:"id"`
@@ -216,6 +234,7 @@ func (h *Handler) models(w http.ResponseWriter, _ *http.Request) {
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 }
 
+// setProviderHeaders tells the caller which provider and model answered.
 func setProviderHeaders(w http.ResponseWriter, route domain.Route) {
 	w.Header().Set(providerHeader, route.Provider.Name)
 	w.Header().Set(providerModelHeader, route.Model)
@@ -241,6 +260,8 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		httpserver.WriteError(w, r, http.StatusNotFound, "workspace_not_found", "workspace not found")
 	case errors.Is(err, domain.ErrNoAllowedProvider):
 		httpserver.WriteError(w, r, http.StatusForbidden, "provider_not_allowed", err.Error())
+	case errors.Is(err, domain.ErrBudgetExceeded):
+		httpserver.WriteError(w, r, http.StatusPaymentRequired, "budget_exceeded", "the workspace has used its monthly AI budget")
 	case errors.As(err, &rateLimited):
 		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(max(rateLimited.RetryAfter, time.Second).Seconds()))))
 		httpserver.WriteError(w, r, http.StatusTooManyRequests, "rate_limited", "workspace rate limit exceeded")
